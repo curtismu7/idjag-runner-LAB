@@ -33,7 +33,7 @@ describe('App shell', () => {
     expect(modal.textContent).toMatch(/real PingFederate/);
     expect(modal.textContent).toMatch(/Every call and token is real/);
     expect(modal.textContent).toMatch(/preset demo PingFederate/);
-    expect(modal.textContent).toMatch(/Diagram tab is an illustration/);
+    expect(modal.textContent).toMatch(/diagrams \(Diagram and Flow tabs\) are illustrations only/);
     for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Diagram', 'About']) {
       fireEvent.click(screen.getByRole('button', { name: label }));
       expect(document.querySelector('.banner')).toBeNull();

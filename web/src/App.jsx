@@ -18,7 +18,7 @@ import talkTrack from '../../docs/talk-track.md?raw';
 // The Real-or-mock modal (shared mode-modal) replaces the per-tab banner. This lab has no mock and no Mode switch (it always drives a real PingFederate),
 // so the mode is fixed at real and only its line is written here.
 const MODE_LINES = {
-  real: 'Every call and token is real: the lab drives a real PingFederate, starting on the preset demo PingFederate unless you change the runtime. The Diagram tab is an illustration only.',
+  real: 'Every call and token is real: the lab drives a real PingFederate, starting on the preset demo PingFederate unless you change the runtime. The diagrams (Diagram and Flow tabs) are illustrations only.',
 };
 
 const TABS = [
