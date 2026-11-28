@@ -22,12 +22,30 @@ beforeEach(() => {
 });
 
 describe('App shell', () => {
-  it('renders the four tabs and the real-PingFederate banner', () => {
+  it('renders the four tabs and opens on a REAL modal that says it drives a real PingFederate, with no banner on any tab', () => {
     render(<App />);
     for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'About']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
-    expect(screen.getAllByRole('note')[0].textContent).toMatch(/real PingFederate/);
+    const modal = screen.getByTestId('mode-modal');
+    expect(modal.dataset.mode).toBe('real');
+    expect(modal.textContent).toMatch(/REAL/);
+    expect(modal.textContent).toMatch(/real PingFederate/);
+    expect(modal.textContent).toMatch(/Nothing in this lab is mocked or simulated/);
+    for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Diagram', 'About']) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(document.querySelector('.banner')).toBeNull();
+      expect(screen.getByTestId('mode-modal')).toBeTruthy();
+    }
+  });
+
+  it('Got it closes the modal for the session; a remount in the same session does not bring it back', () => {
+    const { unmount } = render(<App />);
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    expect(screen.queryByTestId('mode-modal')).toBeNull();
+    unmount();
+    render(<App />);
+    expect(screen.queryByTestId('mode-modal')).toBeNull();
   });
 
   it('shows the runtime host in the header from /api/info', async () => {

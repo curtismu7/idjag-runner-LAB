@@ -5,7 +5,6 @@ import { ArrowNoLabel, EdgeLabels, FitOpen, Passport, PassportActions } from './
 import { boxPassport, inOutPoint } from './diagram-kit/diagramKit.js';
 import './diagram-kit/diagram-kit.css';
 import { loadDiagram } from './diagrams/index.js';
-import { Banner } from './components.jsx';
 import { useStepper, SPEEDS } from './stepper.js';
 import './diagram.css';
 
@@ -122,7 +121,6 @@ export default function DiagramView({ id }) {
 
   return (
     <section className="diagram" aria-label={diagram.title}>
-      <Banner />
       <h3 className="dg-title">{diagram.title}</h3>
       {diagram.lede && <p className="lede">{diagram.lede}</p>}
       <div className="dg-toolbar" role="group" aria-label={`${diagram.title}: diagram controls`}>

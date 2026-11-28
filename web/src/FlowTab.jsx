@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from './api.js';
-import { Banner, Chip, ClaimsTable, TokenView, TraceSteps, ErrorBox } from './components.jsx';
+import { Chip, ClaimsTable, TokenView, TraceSteps, ErrorBox } from './components.jsx';
 import DiagramView from './DiagramView.jsx';
 
 const ACT1_DEFAULTS = { username: 'demouser', password: '', clientId: 'idjag-ac-client', scope: 'openid chat.read chat.history' };
@@ -85,7 +85,6 @@ export default function FlowTab() {
 
   return (
     <div>
-      <Banner />
 
       <FlowDiagramDetails />
 

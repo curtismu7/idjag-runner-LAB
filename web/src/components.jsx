@@ -2,14 +2,6 @@ import React from 'react';
 import { truncateMiddle, relativeExpiry } from './api.js';
 import Json from './components/JsonPane.jsx';
 
-export function Banner() {
-  return (
-    <div className="banner" role="note" data-state="live">
-      This app drives a <strong>real PingFederate</strong> you configure. Tokens shown are real.
-    </div>
-  );
-}
-
 export function Chip({ kind, children }) {
   return <span className={`chip chip--${kind}`}>{children}</span>;
 }
