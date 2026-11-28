@@ -1,4 +1,9 @@
 import '@testing-library/jest-dom/vitest';
+import { afterEach } from 'vitest';
+import { cleanup } from '@testing-library/react';
+
+// Rendering libraries pile up between tests otherwise; the floating-dialog tests need a clean body.
+afterEach(cleanup);
 
 // jsdom lacks ResizeObserver, which ReactFlow requires.
 class ResizeObserverStub {
