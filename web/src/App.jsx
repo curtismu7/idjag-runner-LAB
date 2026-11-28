@@ -10,6 +10,8 @@ import { DiagramTab } from './DiagramTab.jsx';
 import ShelfLink from './components/ShelfLink.jsx';
 import VerifyMark from './components/VerifyMark.jsx';
 import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx';
+import HelpDialog from './help-dialog/HelpDialog.jsx';
+import { HELP_SECTIONS } from './helpContent';
 import talkTrack from '../../docs/talk-track.md?raw';
 
 const TABS = [
@@ -60,6 +62,7 @@ export default function App() {
   const [theme, setTheme] = useState(themeOf());
   const [fontStep, setFontStep] = useState(fontOf());
   const [presenter, setPresenter] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [resetCount, setResetCount] = useState(0);
 
   const reset = async () => {
@@ -122,7 +125,7 @@ export default function App() {
         <TopMenu
           theme={{ value: theme, onChange: setTheme }}
           fontSize={{ value: fontStep, onChange: setFontStep }}
-          help={{ href: 'https://github.com/curtismu7/idjag-runner-LAB#readme' }}
+          help={{ onClick: () => setHelpOpen(true), title: 'What this lab is, and what is simulated' }}
           version={info?.version || null}
           onReset={reset}
           extra={<span className="shell-runtime" title="Configured PingFederate runtime">{runtimeUrl}</span>}
@@ -148,6 +151,7 @@ export default function App() {
         {tab === 'about' ? <AboutTab /> : null}
         {tab === 'talk' ? <TalkTrackTab /> : null}
       </main>
+      <HelpDialog isOpen={helpOpen} onClose={() => setHelpOpen(false)} sections={HELP_SECTIONS} docsUrl='https://github.com/curtismu7/idjag-runner-LAB#readme' />
     </div>
   );
 }
