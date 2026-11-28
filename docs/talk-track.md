@@ -6,7 +6,7 @@ Cross-app access is the answer to the question nobody likes: an AI agent or a ba
 
 ## What this lab is
 
-1. This is a Tester lab: everything you see is PingFederate's actual answer — including its refusals. Nothing is simulated. The only thing the lab needs from you is a password; the demo client IDs and secrets come pre-filled from the idjag-* setup objects.
+1. This is a Tester lab: everything you see is PingFederate's actual answer — including its refusals. Nothing is simulated except the Diagram tab, which is an illustration. The only thing the lab needs from you is a password; the demo client IDs and secrets come pre-filled from the idjag-* setup objects.
 2. The lab is Real-PingFederate-only by design: it refuses to start a flow until a PingFederate 13.1+ runtime is configured. The runtime URL is editable to any https origin.
 
 ## Setup: point the lab at a runtime

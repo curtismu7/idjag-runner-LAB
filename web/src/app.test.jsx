@@ -31,7 +31,9 @@ describe('App shell', () => {
     expect(modal.dataset.mode).toBe('real');
     expect(modal.textContent).toMatch(/REAL/);
     expect(modal.textContent).toMatch(/real PingFederate/);
-    expect(modal.textContent).toMatch(/Nothing in this lab is mocked or simulated/);
+    expect(modal.textContent).toMatch(/Every call and token is real/);
+    expect(modal.textContent).toMatch(/preset demo PingFederate/);
+    expect(modal.textContent).toMatch(/Diagram tab is an illustration/);
     for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Diagram', 'About']) {
       fireEvent.click(screen.getByRole('button', { name: label }));
       expect(document.querySelector('.banner')).toBeNull();

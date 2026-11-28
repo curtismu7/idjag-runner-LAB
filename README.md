@@ -98,7 +98,7 @@ If the port is taken:
 
 ## Scope-check honesty note
 
-This lab is a Tester, not a story: it proves what PingFederate actually does — including refusing things. The default runtime is our own demo host; the lab itself makes no claim about which tenant is configured, and every response is the server's real answer (trace redacted of secrets). Nothing here is simulated: if PingFederate refuses, you see the refusal.
+This lab is a Tester, not a story: it proves what PingFederate actually does — including refusing things. The default runtime is our own demo host; the lab itself makes no claim about which tenant is configured, and every response is the server's real answer (trace redacted of secrets). Every call is real (only the Diagram tab is an illustration): if PingFederate refuses, you see the refusal.
 
 ## API
 

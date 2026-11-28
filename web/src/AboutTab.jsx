@@ -2,7 +2,7 @@ import React from 'react';
 
 // The guide content from the SE package, adapted to this lab: what ID-JAG is, the three roles
 // one PingFederate plays, the demo narrative with what to say and what to point at, the limits,
-// and troubleshooting. Nothing here is simulated — every claim maps to a tab in this lab.
+// and troubleshooting. Every claim maps to a tab in this lab; the Diagram tab is an illustration, not a live call.
 
 const ROLES = [
   {
