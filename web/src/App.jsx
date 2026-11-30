@@ -11,8 +11,15 @@ import ShelfLink from './components/ShelfLink.jsx';
 import VerifyMark from './components/VerifyMark.jsx';
 import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx';
 import HelpDialog from './help-dialog/HelpDialog.jsx';
+import ModeModal from './mode-modal/ModeModal.jsx';
 import { HELP_SECTIONS } from './helpContent';
 import talkTrack from '../../docs/talk-track.md?raw';
+
+// The Real-or-mock modal (shared mode-modal) replaces the per-tab banner. This lab has no mock and no Mode switch (it always drives a real PingFederate),
+// so the mode is fixed at real and only its line is written here.
+const MODE_LINES = {
+  real: 'Every call and token is real: the lab drives a real PingFederate, starting on the preset demo PingFederate unless you change the runtime. The diagrams (Diagram and Flow tabs) are illustrations only.',
+};
 
 const TABS = [
   { id: 'flow', label: 'Flow' },
@@ -151,6 +158,7 @@ export default function App() {
         {tab === 'about' ? <AboutTab /> : null}
         {tab === 'talk' ? <TalkTrackTab /> : null}
       </main>
+      <ModeModal mode="real" lines={MODE_LINES} storageKey="ilr-mode" />
       <HelpDialog isOpen={helpOpen} onClose={() => setHelpOpen(false)} sections={HELP_SECTIONS} docsUrl='https://github.com/curtismu7/idjag-runner-LAB#readme' />
     </div>
   );

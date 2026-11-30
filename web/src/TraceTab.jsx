@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from './api.js';
-import { Banner, Chip, TraceSteps, ErrorBox } from './components.jsx';
+import { Chip, TraceSteps, ErrorBox } from './components.jsx';
 
 export default function TraceTab() {
   const [steps, setSteps] = useState([]);
@@ -23,7 +23,6 @@ export default function TraceTab() {
 
   return (
     <div>
-      <Banner />
       <h1>Trace</h1>
       <p>Every request/response pair of the last hop, in timing order, with its W3C traceparent. A refused hop is labelled.</p>
       <div className="actions">

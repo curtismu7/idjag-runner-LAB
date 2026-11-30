@@ -4,6 +4,8 @@ import { cleanup } from '@testing-library/react';
 
 // Rendering libraries pile up between tests otherwise; the floating-dialog tests need a clean body.
 afterEach(cleanup);
+// The Real-or-mock modal remembers its dismissal in sessionStorage for the browser session; every test starts a fresh one.
+afterEach(() => { try { sessionStorage.clear(); } catch { /* storage blocked */ } });
 
 // jsdom lacks ResizeObserver, which ReactFlow requires.
 class ResizeObserverStub {

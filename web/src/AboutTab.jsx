@@ -1,9 +1,8 @@
 import React from 'react';
-import { Banner } from './components.jsx';
 
 // The guide content from the SE package, adapted to this lab: what ID-JAG is, the three roles
 // one PingFederate plays, the demo narrative with what to say and what to point at, the limits,
-// and troubleshooting. Nothing here is simulated — every claim maps to a tab in this lab.
+// and troubleshooting. Every claim maps to a tab in this lab; the Diagram tab is an illustration, not a live call.
 
 const ROLES = [
   {
@@ -54,7 +53,6 @@ const SAYS = [
 export default function AboutTab() {
   return (
     <div>
-      <Banner />
       <h1>About ID-JAG</h1>
 
       <h2 className="section-label">The idea in 60 seconds</h2>

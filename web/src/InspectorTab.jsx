@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from './api.js';
-import { Banner, Chip, ClaimsTable, TraceSteps, ErrorBox } from './components.jsx';
+import { Chip, ClaimsTable, TraceSteps, ErrorBox } from './components.jsx';
 import Json from './components/JsonPane.jsx';
 
 function KeyCard({ k }) {
@@ -84,7 +84,6 @@ export default function InspectorTab({ runtimeUrl, onRuntimeChanged }) {
 
   return (
     <div>
-      <Banner />
       <h1>JWKS / Inspector</h1>
 
       <section className="card card--neutral">

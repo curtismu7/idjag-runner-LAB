@@ -1,5 +1,4 @@
 import React from 'react';
-import { Banner } from './components.jsx';
 
 // The original SE guide, embedded exactly as written, plus direct downloads for the two
 // Postman collections it references. Use this tab to set up PingFederate and Postman for the
@@ -26,7 +25,6 @@ const FILES = [
 export default function SeGuideTab() {
   return (
     <div>
-      <Banner />
       <h1>Set up PingFederate + Postman</h1>
       <p className="card-sub">
         This tab is the original SE guide, unchanged — use it to set up PingFederate and Postman for the
