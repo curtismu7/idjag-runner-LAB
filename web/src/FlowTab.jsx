@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from './api.js';
 import { Chip, ClaimsTable, TokenView, TraceSteps, ErrorBox } from './components.jsx';
 import DiagramView from './DiagramView.jsx';
+import SignInDialog from './SignInDialog.jsx';
 
 const ACT1_DEFAULTS = { username: 'demouser', password: '', clientId: 'idjag-ac-client', scope: 'openid chat.read chat.history' };
 const ACT2_DEFAULTS = { resource: 'https://api.resource.example.com/', scope: 'chat.read chat.history' };
@@ -14,11 +15,11 @@ const DEMO_CLIENTS = {
 };
 const maskSecret = (s) => (s ? `${s.slice(0, 3)}${'•'.repeat(Math.max(s.length - 3, 3))}` : '');
 
-function SecretInput({ id, label, value, onChange }) {
+function SecretInput({ id, label, value, onChange, required = false }) {
   return (
     <label htmlFor={id}>
       {label}
-      <input id={id} type="text" autoComplete="off" value={value} onChange={(e) => onChange(e.target.value)} data-testid={id} />
+      <input id={id} type="text" autoComplete="off" value={value} required={required} onChange={(e) => onChange(e.target.value)} data-testid={id} />
     </label>
   );
 }
@@ -62,6 +63,9 @@ export default function FlowTab() {
   const [introResult, setIntroResult] = useState(null);
   const [refusal, setRefusal] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [signinOpen, setSigninOpen] = useState(false);
+  const [signinError, setSigninError] = useState(null);
+  const [dialogBusy, setDialogBusy] = useState(false);
   const [error, setError] = useState(null);
 
   const run = async (path, body, apply) => {
@@ -73,6 +77,46 @@ export default function FlowTab() {
       setError(e);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openSignIn = () => {
+    setSigninError(null);
+    setPiFlow(null);
+    setSigninOpen(true);
+  };
+  const closeSignIn = () => {
+    setSigninOpen(false);
+    setSigninError(null);
+    setPiFlow(null);
+    setPassword('');
+  };
+  const submitSignIn = async (event) => {
+    event.preventDefault();
+    if (dialogBusy || !event.currentTarget.checkValidity()) {
+      event.currentTarget.reportValidity();
+      return;
+    }
+    setDialogBusy(true);
+    setSigninError(null);
+    try {
+      const response = await api('/api/flow/act1', {
+        method: 'POST',
+        body: { ...(piFlow ? { flowId: piFlow.flowId, username, password } : {}), clientId, clientSecret, scope },
+      });
+      if (response.flowStarted) {
+        setPiFlow({ flowId: response.flowId, status: response.status });
+      } else if (response.tokens) {
+        setAct1Result(response);
+        setPassword('');
+        setSigninError(null);
+        setPiFlow(null);
+        setSigninOpen(false);
+      }
+    } catch (e) {
+      setSigninError(e);
+    } finally {
+      setDialogBusy(false);
     }
   };
 
@@ -91,45 +135,12 @@ export default function FlowTab() {
       <section className="card card--neutral" aria-labelledby="act1-h">
         <h3 id="act1-h"><span className="step-num" aria-hidden="true">1</span>PingFederate · IdP — sign in (pi.flow, then refresh grant)</h3>
         <p className="card-sub">Proves: a real PingFederate issues access + refresh tokens via a pi.flow sign-in (authorize + the flows API password step — no redirect, no password grant), and the refresh grant returns the ID token.</p>
-        <div className="form-grid">
-          <Field id="f-user" label="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
-          <label htmlFor="f-pass">
-            Password
-            <input id="f-pass" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} data-testid="f-pass" />
-          </label>
-          <Field id="f-cid" label="Client ID" value={clientId} onChange={(e) => {
-            setClientId(e.target.value);
-            if (DEMO_CLIENTS[e.target.value]) setClientSecret(DEMO_CLIENTS[e.target.value]);
-          }} />
-          <SecretInput id="f-csec" label={`Client secret (demo: ${maskSecret(DEMO_CLIENTS[clientId] || '')})`} value={clientSecret} onChange={setClientSecret} />
-          <Field id="f-scope" label="Scope" value={scope} onChange={(e) => setScope(e.target.value)} />
-        </div>
-        <p className="secret-note">Secrets stay in this tab's memory only — never saved, never sent anywhere but your PingFederate.</p>
+        <p className="secret-note">Sign in in the modal. Your password is used once for the pi.flow credentials step; client settings stay in this tab's memory for the later acts.</p>
         <div className="actions">
-          {!piFlow && (
-            <button className="primary" disabled={busy || !clientSecret}
-              onClick={async () => {
-                await run('/api/flow/act1', { username, clientId, clientSecret, scope }, (r) => {
-                  if (r?.flowStarted) setPiFlow({ flowId: r.flowId, status: r.status });
-                  setAct1Result(null);
-                });
-              }}>
-              Start pi.flow sign-in
-            </button>
-          )}
-          {piFlow && (
-            <button className="primary" disabled={busy || !password || !clientSecret}
-              onClick={async () => {
-                await run('/api/flow/act1', { flowId: piFlow.flowId, username, password, clientId, clientSecret, scope }, (r) => {
-                  if (r?.tokens) { setPiFlow(null); }
-                  setAct1Result(r);
-                });
-              }}>
-              Submit credentials
-            </button>
-          )}
+          <button className="primary" disabled={busy || dialogBusy || !clientSecret} onClick={openSignIn} data-testid="open-signin">
+            {act1Result ? 'Sign in again (pi.flow)' : 'Start pi.flow sign-in'}
+          </button>
         </div>
-        {piFlow && <p className="secret-note" data-testid="piflow-open">The pi.flow is open at PingFederate ({piFlow.status}). Type the password and submit — it goes once to PF's flows API, never stored.</p>}
         {act1Result ? (
           <div className="token-panel">
             <TokenView label="ID token" view={act1Result.tokens.idToken} />
@@ -226,6 +237,25 @@ export default function FlowTab() {
         ) : null}
       </section>
 
+      <SignInDialog open={signinOpen} step={piFlow ? 'credentials' : 'settings'} busy={dialogBusy} error={signinError} onSubmit={submitSignIn} onCancel={closeSignIn}>
+        <div className="form-grid">
+          {piFlow ? (
+            <>
+              <Field id="f-user" label="Username" value={username} autoComplete="username" required onChange={(e) => setUsername(e.target.value)} />
+              <Field id="f-pass" label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} data-testid="f-pass" />
+            </>
+          ) : (
+            <>
+              <Field id="f-cid" label="Client ID" value={clientId} required onChange={(e) => {
+                setClientId(e.target.value);
+                if (DEMO_CLIENTS[e.target.value]) setClientSecret(DEMO_CLIENTS[e.target.value]);
+              }} />
+              <SecretInput id="f-csec" label={`Client secret (demo: ${maskSecret(DEMO_CLIENTS[clientId] || '')})`} value={clientSecret} required onChange={setClientSecret} />
+              <Field id="f-scope" label="Scope" value={scope} required onChange={(e) => setScope(e.target.value)} />
+            </>
+          )}
+        </div>
+      </SignInDialog>
       <ErrorBox error={error} />
     </div>
   );
