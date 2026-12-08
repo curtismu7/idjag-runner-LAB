@@ -1,4 +1,4 @@
-# HANDOFF — Tarun ID-JAG Runner (`idjag-runner-LAB`)
+# HANDOFF — ID-JAG Runner (`idjag-runner-LAB`)
 
 **Date:** 2026-11-07 · **From:** the AI-DEMO2 ID-JAG session · **Status: WORKING, all committed, CI green**
 
@@ -12,7 +12,7 @@ are listed at the end.
 `idjag-runner-LAB` (public repo, Tester tier, real-PF-only by owner exception) is a standalone
 lab that runs the PingFederate ID-JAG demo without Postman. It is live at
 **https://local.ping-devops.com:8443/idjag-runner/** and **http://127.0.0.1:4780**, registered on
-the demo shelf ("Tarun ID-JAG Runner", tagged pingfederate / id-jag / real / token-exchange),
+the demo shelf ("ID-JAG Runner", tagged pingfederate / id-jag / real / token-exchange),
 linked from AI-DEMO2's merged `/pingfederate-id-jag/runner` page, deployable by anyone with the
 anonymous one-liner. Everything is committed through `9aca8dd` and CI is green.
 
@@ -27,7 +27,7 @@ anonymous one-liner. Everything is committed through `9aca8dd` and CI is green.
 | Live (domain) | `https://local.ping-devops.com:8443/idjag-runner/` (lab-proxy route) |
 | Live (loopback) | `http://127.0.0.1:4780` |
 | Meta-repo submodule pin | `AI-DEMO-Standalone` → `standalone/idjag-runner-LAB` @ `9aca8dd` |
-| Shelf card | "Tarun ID-JAG Runner" in demo-shelf-LAB registry (tags: pingfederate, token-security, authorization-policy, real, token-exchange, id-jag) |
+| Shelf card | "ID-JAG Runner" in demo-shelf-LAB registry (tags: pingfederate, token-security, authorization-policy, real, token-exchange, id-jag) |
 | SE package originals | `~/Development/IDJAG-SE-Package/` (guide + 2 Postman collections + setup log) |
 
 Run commands (from `~/Development/idjag-runner`): `npm run build && npm start` (host) or

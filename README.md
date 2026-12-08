@@ -1,4 +1,4 @@
-# Tarun ID-JAG Runner (`idjag-runner-LAB`) LAB
+# ID-JAG Runner (`idjag-runner-LAB`) LAB
 
 Tier: Tester
 Repo: https://github.com/curtismu7/idjag-runner-LAB

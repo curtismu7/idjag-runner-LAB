@@ -32,13 +32,13 @@ rm -f "$TAR"
 cd "$DIR"
 bash scripts/check-deploy.sh || true
 echo
-echo "Building and starting the Tarun ID-JAG Runner..."
+echo "Building and starting the ID-JAG Runner..."
 docker compose -f deploy/docker-compose.yml up --build -d
 
 for i in $(seq 1 15); do
   if curl -s "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"id":"idjag-runner"'; then
     echo
-    echo "Tarun ID-JAG Runner is up:  http://127.0.0.1:$PORT"
+    echo "ID-JAG Runner is up:  http://127.0.0.1:$PORT"
     echo "Sign in: demouser · password only (Baseball123!)"
     if command -v open >/dev/null 2>&1; then open "http://127.0.0.1:$PORT"
     elif command -v xdg-open >/dev/null 2>&1; then xdg-open "http://127.0.0.1:$PORT"

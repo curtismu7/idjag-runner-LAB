@@ -213,19 +213,28 @@ describe('Act 4 expected-refusal styling', () => {
 
   it('a refused redeem renders the green refusal line', async () => {
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-refusal', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ tokens: { idToken: { raw: 'test-id' }, accessToken: null, refreshToken: null }, trace: [] }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ idJag: null, trace: [] }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ redeemRefusal: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'The ID-JAG expired', trace: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     const redeem = screen.getByRole('button', { name: 'Redeem ID-JAG' });
     expect(redeem).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form'));
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'test-user' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-password' } });
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form'));
+    const act2Button = screen.getByRole('button', { name: 'Run Act 2' });
+    await vi.waitFor(() => expect(act2Button).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Run Act 2' }));
     await vi.waitFor(() => expect(redeem).toBeEnabled());
     fireEvent.click(redeem);
     const result = await screen.findByTestId('redeem-refusal');
     expect(result).toHaveClass('result-ok');
     expect(result).toHaveTextContent('The ID-JAG expired');
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/flow/act3/redeem');
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/flow/act3/redeem');
   });
 
   it('retains the client secret for the later acts when the credentials leave the page', async () => {
