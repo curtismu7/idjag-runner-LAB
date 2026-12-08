@@ -68,7 +68,7 @@ Run commands (from `~/Development/idjag-runner`): `npm run build && npm start` (
   routes the jwt-bearer redeem; without it you get `invalid_target`)
 - Token processors `idjagrtp`/`idjagatp`/`idjagitp`, TE processor policy `idjagpolicy`,
   SP connection `idjagsp`, IdP connection `idjagidp`, PCV `idjagpcv` (**user `demouser` /
-  `Baseball123!`** — renamed from tarun), scope criteria on the refresh-token mapping
+  `Baseball123!`**), scope criteria on the refresh-token mapping
   (MULTIVALUE_CONTAINS chat.read)
 - Access tokens are **JWTs** so everything decodes in the UI; refresh tokens stay opaque (PF behavior)
 

@@ -27,7 +27,7 @@
     },
     {
       "key": "test_user",
-      "value": "tarun"
+      "value": "demouser"
     },
     {
       "key": "test_pass",
@@ -175,7 +175,7 @@
             "url": {
               "raw": "{{pf_runtime}}/idp/userinfo.openid"
             },
-            "description": "**What we're doing:** A genuine browser login at the IdP using the authorization code flow.\n\n**Say:** 'This is the normal single sign-on the user already does at work.'\n\n**Point at:** On the **Authorization** tab click **Get New Access Token**. A PF login page opens: sign in as `{{test_user}}` / `{{test_pass}}`. Postman's token dialog lists `access_token`, `refresh_token` and `id_token`; copy them into the collection variables `access_token`, `refresh_token`, `id_token`, then click **Use Token** and **Send** (calls userinfo, which returns the signed-in user).\n\n**Expect:** Userinfo returns `{\"sub\": \"tarun\"}`. Use STEP 1.2 + 1.3 instead if you want a fully automatic run."
+            "description": "**What we're doing:** A genuine browser login at the IdP using the authorization code flow.\n\n**Say:** 'This is the normal single sign-on the user already does at work.'\n\n**Point at:** On the **Authorization** tab click **Get New Access Token**. A PF login page opens: sign in as `{{test_user}}` / `{{test_pass}}`. Postman's token dialog lists `access_token`, `refresh_token` and `id_token`; copy them into the collection variables `access_token`, `refresh_token`, `id_token`, then click **Use Token** and **Send** (calls userinfo, which returns the signed-in user).\n\n**Expect:** Userinfo returns `{\"sub\": \"demouser\"}`. Use STEP 1.2 + 1.3 instead if you want a fully automatic run."
           },
           "event": [
             {

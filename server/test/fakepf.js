@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
 const signJwt = (payload, header = { alg: 'RS256', typ: 'JWT' }) => `${b64(header)}.${b64(payload)}.fakesig`;
 
-export const USER = { username: 'tarun', password: 'Test1234!' };
+export const USER = { username: 'test-user', password: 'Test1234!' };
 export const AC = { clientId: 'test-ac-client', clientSecret: 'test-secret' };
 export const RESOURCE = { clientId: 'test-resource-client', clientSecret: 'test-resource-secret' };
 export const INTROSPECT = { clientId: 'test-introspect-client', clientSecret: 'test-introspect-secret' };

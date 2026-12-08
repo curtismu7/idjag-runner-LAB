@@ -156,6 +156,9 @@ test('full happy flow: act1 password+refresh, act2 all three exchange variants, 
   const intro = await call('/api/flow/act3/introspect', { clientId: INTROSPECT.clientId, clientSecret: INTROSPECT.clientSecret });
   assert.equal(intro.status, 200, JSON.stringify(intro.body));
   assert.equal(intro.body.introspection.active, true);
+  assert.deepEqual((await call('/api/trace/last', { step: 'introspect' })).body.trace, intro.body.trace);
+  assert.deepEqual((await call('/api/trace/last', { step: 'redeem' })).body.trace, redeem.body.trace, 'introspection must not discard the recorded redeem');
+  assert.deepEqual((await call('/api/trace/last', { step: '__proto__' })).body, { trace: [] }, 'unexpected keys are not session-store lookups');
 
   // JWKS
   const jwks = await get(ctx.base, '/api/jwks', { Host: host });
@@ -220,6 +223,9 @@ test('client secrets never appear in any trace, response or error body (redactio
   const act1 = await act1Flow(call, { scope: 'openid' });
   assert.equal(act1.status, 200);
   await call('/api/flow/act2', { subjectKind: 'id_token', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  const refusedRedeem = await call('/api/flow/act3/redeem', { clientId: INTROSPECT.clientId, clientSecret: INTROSPECT.clientSecret });
+  assert.equal(refusedRedeem.body.redeemRefusal, true);
+  assert.deepEqual((await call('/api/trace/last', { step: 'redeem' })).body.trace, refusedRedeem.body.trace, 'a refused Act 3 redeem remains available as a trace');
   const redeem = await call('/api/flow/act3/redeem', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret });
   assert.equal(redeem.status, 200);
   const intro = await call('/api/flow/act3/introspect', { clientId: INTROSPECT.clientId, clientSecret: INTROSPECT.clientSecret });

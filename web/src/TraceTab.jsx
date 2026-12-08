@@ -15,7 +15,7 @@ export default function TraceTab() {
     try {
       const r = await api('/api/trace/last', { method: 'POST', body: { step } });
       setSteps(r.trace || []);
-      setEmpty(`No trace available. ${instruction}`);
+      setEmpty(r.trace?.length ? '' : `No trace available. ${instruction}`);
     } catch (e) {
       setError(e);
     } finally {
