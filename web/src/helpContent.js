@@ -2,7 +2,7 @@
 export const HELP_SECTIONS = [
   {
     heading: "What this lab is",
-    body: "Tarun ID-JAG Runner drives the PingFederate ID-JAG demo (Identity Assertion JWT Authorization Grant, cross-app access) without Postman. Real PingFederate only — there is no mock mode here, and the lab refuses to start a flow until a PingFederate 13.1+ runtime is configured. Every response you see is the server's real answer: if PingFederate refuses, you see the refusal. Every call and token is real; only the Diagram tab (and the diagram in the Flow tab) is an illustration that animates a fixed drawing and calls nothing. Client secrets are typed per session and are write-only: never returned by any API, never logged, redacted in every trace."
+    body: "ID-JAG Runner drives the PingFederate ID-JAG demo (Identity Assertion JWT Authorization Grant, cross-app access) without Postman. Real PingFederate only — there is no mock mode here, and the lab refuses to start a flow until a PingFederate 13.1+ runtime is configured. Every response you see is the server's real answer: if PingFederate refuses, you see the refusal. Every call and token is real; only the Diagram tab (and the diagram in the Flow tab) is an illustration that animates a fixed drawing and calls nothing. Client secrets are typed per session and are write-only: never returned by any API, never logged, redacted in every trace."
   },
   {
     heading: "Measured vs UNVERIFIED",

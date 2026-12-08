@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { Chip, ClaimsTable, TokenView, TraceSteps, ErrorBox } from './components.jsx';
 import DiagramView from './DiagramView.jsx';
 import SignInDialog from './SignInDialog.jsx';
+import { subjectTokenAvailable, traceErrorDetail } from './flow-helpers.js';
 
 const ACT1_DEFAULTS = { username: 'demouser', password: '', clientId: 'idjag-ac-client', scope: 'openid chat.read chat.history' };
 const ACT2_DEFAULTS = { resource: 'https://api.resource.example.com/', scope: 'chat.read chat.history' };
@@ -114,6 +115,7 @@ export default function FlowTab() {
         setSigninOpen(false);
       }
     } catch (e) {
+      e.detail = traceErrorDetail(e.body);
       setSigninError(e);
     } finally {
       setDialogBusy(false);
@@ -167,11 +169,16 @@ export default function FlowTab() {
           <Field id="f-escope" label="Grant scope" value={exchangeScope} onChange={(e) => setExchangeScope(e.target.value)} />
         </div>
         <div className="actions">
-          <button className="primary" disabled={busy || !clientSecret}
+          <button className="primary" disabled={busy || !clientSecret || !subjectTokenAvailable(act1Result?.tokens, subjectKind)}
             onClick={() => run('/api/flow/act2', { subjectKind, resource, scope: exchangeScope, clientId, clientSecret }, setAct2Result)}>
             Run Act 2
           </button>
         </div>
+        {!act1Result ?
+          <p className="secret-note">Sign in with Act 1 first to provide the subject token for Act 2.</p>
+          : !subjectTokenAvailable(act1Result.tokens, subjectKind) ?
+            <p className="secret-note">Act 1 did not return {subjectKind}. Choose another subject token kind, or sign in with the required scope.</p>
+            : null}
         <p className="secret-note">Secrets stay in this tab's memory only.</p>
         {act2Result ? (
           <div className="token-panel" data-testid="act2-result">

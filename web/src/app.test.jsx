@@ -10,7 +10,7 @@ import { isExpectedRefusal, relativeExpiry, WORKSPACE } from './api.js';
 
 const FIXTURE_HEADER = btoa(JSON.stringify({ alg: 'RS512', typ: 'oauth-id-jag+jwt', kid: 'test-key' }))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const FIXTURE_CLAIMS = btoa(JSON.stringify({ iss: 'https://pf.example', aud: 'test-resource-client', sub: 'tarun', exp: Math.floor(Date.now() / 1000) + 600 }))
+const FIXTURE_CLAIMS = btoa(JSON.stringify({ iss: 'https://pf.example', aud: 'test-resource-client', sub: 'test-user', exp: Math.floor(Date.now() / 1000) + 600 }))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const FIXTURE_ID_JAG = `${FIXTURE_HEADER}.${FIXTURE_CLAIMS}.c2ln`;
 
@@ -107,6 +107,22 @@ describe('modal pi.flow login', () => {
     vi.unstubAllGlobals();
   });
 
+  it('shows the recorded PF authorization refusal detail in the modal', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: () => Promise.resolve({
+        message: 'PingFederate did not open a pi.flow (HTTP 400)',
+        trace: [{ response: { status: 400, body: { details: [{ code: 'unauthorized_client', message: 'Authentication API must be enabled for this client' }] } } }],
+      }),
+    }));
+    render(<FlowTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    expect(await screen.findByTestId('signin-error')).toHaveTextContent('PingFederate did not open a pi.flow (HTTP 400)');
+    expect(screen.getByText('Authentication API must be enabled for this client')).toBeTruthy();
+  });
+
   it('keeps Tab and Shift+Tab in the dialog and focuses the username after starting', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-focus', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) }));
     render(<FlowTab />);
@@ -170,7 +186,7 @@ describe('decoded token panel', () => {
   });
 
   it('shows an access token typ without the ID-JAG highlight', () => {
-    render(<TokenView label="Access token" view={{ masked: 'xyz...abc', length: 40, kind: 'JWT', header: { alg: 'RS512', typ: 'JWT' }, claims: { sub: 'tarun' } }} />);
+    render(<TokenView label="Access token" view={{ masked: 'xyz...abc', length: 40, kind: 'JWT', header: { alg: 'RS512', typ: 'JWT' }, claims: { sub: 'test-user' } }} />);
     expect(screen.getByText('typ: JWT').className).not.toMatch(/typ-jag/);
   });
 
@@ -213,19 +229,28 @@ describe('Act 4 expected-refusal styling', () => {
 
   it('a refused redeem renders the green refusal line', async () => {
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-refusal', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ tokens: { idToken: { raw: 'test-id' }, accessToken: null, refreshToken: null }, trace: [] }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ idJag: null, trace: [] }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ redeemRefusal: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'The ID-JAG expired', trace: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     const redeem = screen.getByRole('button', { name: 'Redeem ID-JAG' });
     expect(redeem).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form'));
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'test-user' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-password' } });
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form'));
+    const act2Button = screen.getByRole('button', { name: 'Run Act 2' });
+    await vi.waitFor(() => expect(act2Button).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Run Act 2' }));
     await vi.waitFor(() => expect(redeem).toBeEnabled());
     fireEvent.click(redeem);
     const result = await screen.findByTestId('redeem-refusal');
     expect(result).toHaveClass('result-ok');
     expect(result).toHaveTextContent('The ID-JAG expired');
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/flow/act3/redeem');
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/flow/act3/redeem');
   });
 
   it('retains the client secret for the later acts when the credentials leave the page', async () => {

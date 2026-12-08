@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command install + start for the Tarun ID-JAG Runner.
+# One-command install + start for the ID-JAG Runner.
 #   bash scripts/install.sh
 # Works from inside the cloned repo. Verifies Docker, builds, starts, opens the browser.
 set -u
@@ -22,7 +22,7 @@ if [ -f scripts/check-deploy.sh ]; then
 fi
 
 echo
-echo "Building and starting the Tarun ID-JAG Runner..."
+echo "Building and starting the ID-JAG Runner..."
 docker compose -f deploy/docker-compose.yml up --build -d
 
 echo
@@ -30,7 +30,7 @@ echo
 # port collision with another lab is caught instead of celebrated.
 for i in $(seq 1 15); do
   if curl -s "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"id":"idjag-runner".*"state":"ready"'; then
-    echo "Tarun ID-JAG Runner is up:  http://127.0.0.1:$PORT"
+    echo "ID-JAG Runner is up:  http://127.0.0.1:$PORT"
     echo "Sign in: demouser · password only (Baseball123!)"
     # Open the browser (macOS / linux).
     if command -v open >/dev/null 2>&1; then open "http://127.0.0.1:$PORT"

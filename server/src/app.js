@@ -10,7 +10,7 @@ import { createSettings, SettingsError, validateRuntimeUrl, DEFAULT_RUNTIME_URL 
 import { newTraceId, tokenView, safeBody } from './trace.js';
 import { mountShelfRoute } from './shelf-link/shelf.js';
 
-export const DEMO = { id: 'idjag-runner', name: 'Tarun ID-JAG Runner', version: '0.1.0' };
+export const DEMO = { id: 'idjag-runner', name: 'ID-JAG Runner', version: '0.1.0' };
 const DEFAULT_WEB_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
 // Demo client credentials created by the ID-JAG setup collection on the target PingFederate.
 // These are demo-only values from the SE guide (idjag-* objects); they let the flow run with
@@ -225,12 +225,18 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       subjectToken, subjectKind: kind, resource: str(body.resource) || 'https://api.resource.example.com/', scope: str(body.scope) || 'chat.read chat.history',
       clientId: act2ClientId, clientSecret: act2Secret, traceId,
     });
-    req.session.lastTrace = [ex.step];
+    req.session.tracesByStep.act2 = [ex.step];
     if (!ex.result.ok) throw new LabError('act2_failed', `The token exchange was refused (HTTP ${ex.result.status})`, 502, { trace: [ex.step] });
     const idJag = ex.result.json?.issued_token || ex.result.json?.access_token || null;
     req.session.idJag = idJag;
     req.session.tokens.act2 = ex.result.json || {};
     return { idJag: tokenView(idJag), idJagHeader: pf.jwtView(idJag)?.header || null, idJagClaims: pf.jwtView(idJag)?.claims || null, tokenType: ID_JAG_TOKEN_TYPE, trace: [ex.step] };
+  }));
+
+  // Trace inspection only selects recorded, already-redacted data; unexpected keys are empty, not object lookups.
+  app.post('/api/trace/last', wrap(async (req) => {
+    const step = str(req.body?.step);
+    return { trace: ['redeem', 'introspect'].includes(step) ? req.session.tracesByStep[step] || [] : [] };
   }));
 
   // Act 3a: jwt-bearer redeem of the ID-JAG at the resource-AS client.
@@ -246,7 +252,7 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const r = await pf.jwtBearer({
       assertion, scope: str(body.scope), clientId, clientSecret, traceId,
     });
-    req.session.lastTrace = [r.step];
+    req.session.tracesByStep.redeem = [r.step];
     if (!r.result.ok) {
       // A refused redeem is a teaching moment (expired ID-JAG, wrong audience, wrong client),
       // not a lab error: surface it as a soft refusal the UI renders green.
@@ -266,7 +272,7 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     if (!token) throw new LabError('no_token', 'No access token to introspect: run Act 3 redeem first, or pass token', 409);
     const traceId = newTraceId();
     const r = await pf.introspect({ token, clientId, clientSecret, traceId });
-    req.session.lastTrace = [r.step];
+    req.session.tracesByStep.introspect = [r.step];
     if (!r.result.ok) throw new LabError('act3_introspect_failed', `Introspection was refused (HTTP ${r.result.status})`, 502, { trace: [r.step] });
     return { introspection: safeBody(r.result.json), trace: [r.step] };
   }));
@@ -332,7 +338,7 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       });
       step = r.step; result = r.result;
     }
-    req.session.lastTrace = [step];
+    req.session.tracesByStep[`act4:${caseName}`] = [step];
     return {
       case: caseName,
       description: ACT4[caseName].desc,

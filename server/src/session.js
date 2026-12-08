@@ -16,7 +16,7 @@ export const IDLE_TTL_MS = 8 * 60 * 60 * 1000;
 
 export function emptyState() {
   // tokens hold the session's issued values; secrets hold per-client secrets write-only.
-  return { tokens: {}, idJag: null, lastTrace: [], secrets: {} };
+  return { tokens: {}, idJag: null, tracesByStep: {}, secrets: {} };
 }
 
 export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = false } = {}) {

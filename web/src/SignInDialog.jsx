@@ -54,7 +54,7 @@ export default function SignInDialog({ open, step, busy, error, children, onSubm
         <fieldset disabled={busy}>
           {children}
         </fieldset>
-        {error ? <div className="error-box" role="alert" data-testid="signin-error">{error.message || 'Sign-in failed.'}</div> : null}
+        {error ? <div className="error-box" role="alert" data-testid="signin-error">{error.message || 'Sign-in failed.'}{error.detail ? <p>{error.detail}</p> : null}</div> : null}
         <div className="actions">
           <button type="submit" className="primary" disabled={busy} data-testid="signin-submit">
             {busy ? 'Signing in…' : step === 'credentials' ? 'Submit credentials' : 'Continue to credentials'}

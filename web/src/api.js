@@ -19,6 +19,7 @@ export class ApiError extends Error {
     super(body?.message || `Request failed (HTTP ${status})`);
     this.status = status;
     this.body = body || {};
+    this.detail = null;
   }
 }
 
