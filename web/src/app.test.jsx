@@ -124,18 +124,28 @@ describe('modal pi.flow login', () => {
     await vi.waitFor(() => expect(cancel).toHaveFocus());
   });
 
-  it('keeps a credential refusal in the dialog and Cancelling returns focus to the opener', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-2', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) }));
+  it('cancels after a credential refusal, clears the password, and restores focus for a fresh start', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-cancel', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) })
+      .mockResolvedValueOnce({ ok: false, status: 401, json: () => Promise.resolve({ message: 'Invalid username or password' }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ flowStarted: true, flowId: 'test-flow-fresh', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     const opener = screen.getByRole('button', { name: 'Start pi.flow sign-in' });
     opener.focus();
     fireEvent.click(opener);
-    await screen.findByRole('dialog');
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(0));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'wrong-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    expect(await screen.findByTestId('signin-error')).toHaveTextContent('Invalid username or password');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await vi.waitFor(() => expect(opener).toHaveFocus());
-    vi.unstubAllGlobals();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fireEvent.click(opener);
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    expect(await screen.findByLabelText('Password')).toHaveValue('');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('flowId');
   });
 });
 
@@ -202,20 +212,30 @@ describe('Act 4 expected-refusal styling', () => {
   });
 
   it('a refused redeem renders the green refusal line', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ redeemRefusal: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'The ID-JAG expired', trace: [] }),
-    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ idJag: null, trace: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ redeemRefusal: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'The ID-JAG expired', trace: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
-    // Act 3 redeem button is disabled until Act 2 ran
-    expect(screen.getByRole('button', { name: 'Redeem ID-JAG' })).toBeDisabled();
-    // The modal must not remove the client secret used by the later acts.
+    const redeem = screen.getByRole('button', { name: 'Redeem ID-JAG' });
+    expect(redeem).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Run Act 2' }));
+    await vi.waitFor(() => expect(redeem).toBeEnabled());
+    fireEvent.click(redeem);
+    const result = await screen.findByTestId('redeem-refusal');
+    expect(result).toHaveClass('result-ok');
+    expect(result).toHaveTextContent('The ID-JAG expired');
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/flow/act3/redeem');
+  });
+
+  it('retains the client secret for the later acts when the credentials leave the page', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ expected: true, pfError: 'invalid_grant', trace: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab />);
     fireEvent.click(screen.getByRole('button', { name: /forged assertion/i }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).clientSecret).toBe('idjagAcSecret1234');
     expect(await screen.findByTestId('act4-result')).toBeTruthy();
-    vi.unstubAllGlobals();
   });
 
   it('a genuine failure stays in the login dialog for correction', async () => {
