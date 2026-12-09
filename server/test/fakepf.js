@@ -15,15 +15,20 @@ export const INTROSPECT = { clientId: 'test-introspect-client', clientSecret: 't
 export const RESOURCE_URI = 'https://api.example.example/bank';
 export const ID_JAG = 'urn:ietf:params:oauth:token-type:id-jag';
 
-export function createFakePf({ failUnauthorizedClient = false, failWrongResource = false, altJwks = false } = {}) {
+export function createFakePf({ failUnauthorizedClient = false, failWrongResource = false, permitInvalidTarget = false, altJwks = false, opaqueIdJag = false, failJwks = false, failCredentialStatus = null, credentialOutcome = null } = {}) {
   const jwksPath = altJwks ? '/my/custom/jwks.json' : '/pf/JWKS';
   const hops = []; // every token/introspect hop the fake PF received, with its wire traceparent
+  const exchanges = { waiting: [], received: 0, release: null };
+  const releaseExchanges = () => { for (const done of exchanges.waiting.splice(0)) done(); };
+  const submissions = new Map();
+  const waitingSubmissions = new Set();
+  let issuedToken = null;
   const flows = new Map(); // pi.flow: flowId -> { cookie, challenge, state }
   const codes = new Map(); // authorization code -> { challenge, state }
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       if (req.url === '/as/token.oauth2' || req.url === '/as/introspect.oauth2') {
         hops.push({ url: req.url, traceparent: req.headers.traceparent || null });
       }
@@ -61,6 +66,7 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         });
       }
       if (req.url === jwksPath) {
+        if (failJwks) return json(503, { error: 'temporarily_unavailable' });
         return json(200, { keys: [{ kty: 'RSA', kid: 'test-key-1', alg: 'RS256', use: 'sig', n: 'x', e: 'AQAB' }] });
       }
       if (req.url === '/as/introspect.oauth2' || req.url === '/as/token-introspect.custom') {
@@ -93,6 +99,15 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         const f = flows.get(fm[1]);
         const cookie = /(?:^|;\s*)PF=ST=([^;]+)/.exec(String(req.headers.cookie || ''))?.[1] ?? null;
         if (!f || cookie !== f.cookie) return json(401, { code: 'UNAUTHORIZED', message: 'fake PF: the flow cookie is missing' });
+        if (failCredentialStatus) {
+          const status = failCredentialStatus;
+          failCredentialStatus = null;
+          return json(status, { code: 'UNAUTHORIZED', message: 'fake PF: credential request rejected' });
+        }
+        if (submissions.has(fm[1])) await new Promise((done) => {
+          waitingSubmissions.add(fm[1]);
+          submissions.get(fm[1]).push(() => { waitingSubmissions.delete(fm[1]); done(); });
+        });
         if (req.headers['content-type'] !== 'application/vnd.pingidentity.checkUsernamePassword+json') {
           return json(415, { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'fake PF: use the vendor content type' });
         }
@@ -101,6 +116,14 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
           return json(400, { code: 'CREDENTIAL_VALIDATION_FAILED', details: [{ code: 'INVALID_VALUE', message: 'Invalid username or password' }] });
         }
         const code = crypto.randomBytes(12).toString('hex');
+        if (credentialOutcome) {
+          const outcome = credentialOutcome;
+          credentialOutcome = null;
+          if (outcome === 'incomplete') return json(200, { id: fm[1], status: 'USERNAME_PASSWORD_REQUIRED' });
+          if (outcome === 'bad-state') {
+            return json(200, { id: fm[1], status: 'COMPLETED', authorizeResponse: { code, state: 'unexpected-state' } });
+          }
+        }
         codes.set(code, { challenge: f.challenge, state: f.state });
         flows.delete(fm[1]);
         return json(200, { id: fm[1], status: 'COMPLETED', authorizeResponse: { code, state: f.state } });
@@ -132,17 +155,20 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         if (grant === 'urn:ietf:params:oauth:grant-type:token-exchange') {
           if (params.get('requested_token_type') !== ID_JAG) return formError(400, 'invalid_request', 'unknown requested_token_type');
           if (!params.get('subject_token')) return formError(400, 'invalid_request', 'no subject token');
-          if (params.get('resource') !== RESOURCE_URI) {
+          // Gate the exchange itself so both successful and refused token exchanges exercise the same lifecycle races.
+          if (exchanges.release) { exchanges.received += 1; await new Promise((done) => exchanges.waiting.push(done)); }
+          if (!permitInvalidTarget && params.get('resource') !== RESOURCE_URI) {
             return formError(400, 'invalid_target', 'the resource is not registered');
           }
           if (!failWrongResource && params.get('scope') === 'forbidden-scope') {
             return formError(403, 'access_denied', 'the scope is outside the issuance criteria');
           }
+          issuedToken = opaqueIdJag ? `opaque-idjag-${crypto.randomBytes(16).toString('hex')}` : signJwt(
+            { iss: origin, aud: RESOURCE.clientId, sub: USER.username, exp: Math.floor(Date.now() / 1000) + 120, scope: params.get('scope') || '', resource: params.get('resource') || '' },
+            { alg: 'RS256', typ: 'oauth-id-jag+jwt' },
+          );
           return json(200, {
-            issued_token: signJwt(
-              { iss: origin, aud: RESOURCE.clientId, sub: USER.username, exp: Math.floor(Date.now() / 1000) + 120, scope: params.get('scope') || '', resource: params.get('resource') || '' },
-              { alg: 'RS256', typ: 'oauth-id-jag+jwt' },
-            ),
+            issued_token: issuedToken,
             issued_token_type: ID_JAG,
             token_type: 'N/A',
           });
@@ -179,7 +205,20 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         origin,
         hops,
         mintRefreshToken: () => `refresh-${crypto.randomBytes(8).toString('hex')}`,
-        close: () => new Promise((done) => server.close(done)),
+        lastIssuedToken: () => issuedToken,
+        delayExchanges: () => { exchanges.release = releaseExchanges; },
+        receivedExchanges: () => exchanges.received,
+        releaseExchanges,
+        delaySubmission: (flowId) => submissions.set(flowId, []),
+        rejectSubmission: (outcome) => { credentialOutcome = outcome; },
+        receivedSubmission: (flowId) => waitingSubmissions.has(flowId) ? 1 : 0,
+        releaseSubmission: (flowId) => { for (const done of submissions.get(flowId)?.splice(0) || []) done(); },
+        close: () => {
+          releaseExchanges();
+
+          for (const flowId of submissions.keys()) for (const done of submissions.get(flowId).splice(0)) done();
+          return new Promise((done) => server.close(done));
+        },
       });
     });
   });

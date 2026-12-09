@@ -8,6 +8,7 @@ import { createNetguard } from './netguard.js';
 import { createSessions, validWorkspace, DEFAULT_WORKSPACE } from './session.js';
 import { createSettings, SettingsError, validateRuntimeUrl, DEFAULT_RUNTIME_URL } from './settings.js';
 import { newTraceId, tokenView, safeBody } from './trace.js';
+import { finishEvidence, NO_PRODUCT_LOG } from './runEvidence.js';
 import { mountShelfRoute } from './shelf-link/shelf.js';
 
 export const DEMO = { id: 'idjag-runner', name: 'ID-JAG Runner', version: '0.1.0' };
@@ -30,12 +31,34 @@ const GUIDE_CSP = csp({ styleSrc: "'self' 'unsafe-inline'", frameAncestors: "'se
 
 // Every error is JSON with a fixed code; LabError adds a page-ready message and, when PingFederate was already
 // called, the redacted trace up to the failure. No stack, path or secret ever reaches the client.
-export function errorHandler(err, req, res, next) {
+export function beginRun(req, name) {
+  const runHandle = req.session.evidence.begin(req.session.workspace, name);
+  if (!runHandle) throw new LabError('active_run_limit', 'Too many recent actions are still in progress; wait for one to finish before starting another', 429);
+  req.res.locals.runAllocated = true;
+  return runHandle;
+}
+
+export async function errorHandler(err, req, res, next) {
+  const evidence = async () => {
+    // Only the request that admitted a run may finish it. Inspectors never consume a parked sign-in run.
+    const trace = err.extra?.trace || [];
+    const result = await finishEvidence(req, res.locals.runHandle, {}, trace, Boolean(trace.length));
+    return { runId: result.runId, hops: result.hops, record: result.record, ...(result.failed === undefined ? {} : { failed: result.failed }) };
+  };
   if (res.headersSent) return next(err);
   if (err instanceof LabError) {
+    if (req.sessionCapture && !req.app.locals.currentSession(req.sessionCapture)) {
+      if (res.locals.runAllocated) req.session?.evidence?.discard(res.locals.runHandle);
+      return res.status(409).json({ error: 'session_reset', message: 'This action belongs to a session that was reset; start the action again' });
+    }
     const body = { error: err.code, message: err.message, ...(err.extra?.trace ? { trace: err.extra.trace } : {}) };
+    if (req.session?.evidence) Object.assign(body, await evidence());
+    // A no-trace request that allocated its own slot releases it. A parked Act 1 handle survives local validation.
+    if (!err.extra?.trace?.length && res.locals.runAllocated) req.session?.evidence?.discard(res.locals.runHandle);
     return res.status(err.status).json(body);
   }
+  // A terminal non-LabError cannot publish a Run record; release only this request's own allocation.
+  if (res.locals.runAllocated) req.session?.evidence?.discard(res.locals.runHandle);
   if (err instanceof SettingsError) return res.status(400).json({ error: 'invalid_setting', field: err.field, message: err.message });
   const status = Number(err?.status ?? err?.statusCode);
   if (status === 413) return res.status(413).json({ error: 'payload_too_large' });
@@ -76,14 +99,32 @@ const requireFields = (body, names) => {
 };
 
 export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, webDist = DEFAULT_WEB_DIST, env = process.env, defaultRuntimeUrl = DEFAULT_RUNTIME_URL } = {}) {
+  let currentSessions;
+  // Capture admission even if this first request's cookie has not reached a concurrent Reset yet.
+  // Reset advances the workspace epoch; older actions cannot publish or restore session state.
+  function ensureCurrent(req) {
+    if (req.sessionCapture && !currentSessions.isCurrent(req.sessionCapture)) {
+      throw new LabError('session_reset', 'This action belongs to a session that was reset; start the action again', 409);
+    }
+  }
+  function current(fn) {
+    return async (req) => {
+      ensureCurrent(req);
+      const body = await fn(req);
+      ensureCurrent(req);
+      return body;
+    };
+  }
   const settings = createSettings({ defaultRuntimeUrl });
   const netguard = createNetguard({ getAllowedOrigin: () => { try { return new URL(settings.runtimeUrl()); } catch { return null; } }, realFetch: fetchImpl });
   const outbound = createOutbound({ getAllowedOrigin: () => { try { return new URL(settings.runtimeUrl()); } catch { return null; } }, fetchImpl: netguard.fetchImpl });
   const pf = createPfClient({ outbound, settings, now });
   const addresses = labAddresses({ port, env });
   const sessions = createSessions({ now, secure: addresses.scheme === 'https' });
+  currentSessions = sessions;
 
   const app = express();
+  app.locals.currentSession = (capture) => sessions.isCurrent(capture);
   app.locals.netguard = netguard;
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -123,6 +164,16 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   });
   app.use(express.json({ limit: '16kb' }));
   app.use(sessions.middleware);
+  app.use(['/api/flow/act2', '/api/flow/act3/:step', '/api/flow/act4/:case'], (req, res, next) => {
+    const name = req.params.case ? `act4-${req.params.case}` : req.params.step || 'act2';
+    if (req.method !== 'POST') return next();
+    // Admit only executable action routes; Express would otherwise match the same prefix for deeper paths.
+    if (req.path && req.path !== '/') return next();
+    try {
+      res.locals.runHandle = beginRun(req, name);
+      next();
+    } catch (err) { next(err); }
+  });
 
   // Family convention: GET /api/shelf returns the launcher URL (SHELF_URL env or the shared
   // settings file); unconfigured means shelfUrl null and the header button stays hidden.
@@ -139,77 +190,109 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   })));
 
   // The runtime URL is the only saved setting; client secrets are per-request and per-session, write-only.
-  app.post('/api/settings', wrap((req) => {
+  app.post('/api/settings', wrap(current((req) => {
     const runtimeUrl = validateRuntimeUrl(str(req.body?.runtimeUrl));
     settings.setRuntimeUrl(runtimeUrl);
     pf.clearCache();
     return { runtimeUrl };
-  }));
+  })));
   app.get('/api/settings', wrap(() => settings.publicView()));
 
   // Act 1: the pi.flow sign-in (rule 16), then the refresh grant (which returns the ID token).
   // Phase 1 (no flowId): open the authorize flow (response_mode=pi.flow, PKCE S256) and return its id —
   // the page then collects the password and calls again with it. The PKCE verifier, state and scope stay
   // in session memory so the submit phase and Act 4's wrong-scope probe use exactly what was opened.
-  app.post('/api/flow/act1', wrap(async (req) => {
+  app.post('/api/flow/act1', wrap(current(async (req) => {
     const body = req.body || {};
     const act1ClientId = str(body.clientId) || 'idjag-ac-client';
     const act1Secret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[act1ClientId] || '';
     if (act1Secret) req.session.secrets.act1 = act1Secret;
     const traceId = newTraceId();
     const scope = str(body.scope) || 'openid chat.read chat.history';
-
+    // Phase 1 parks its handle for phase 2: authorize, credentials and refresh are one recorded run.
+    // The handle lives outside the browser fields, cannot be supplied by a caller, and is reset with the session.
     if (!str(body.flowId)) {
+      const runHandle = req.res.locals.runHandle = beginRun(req, 'act1');
       const started = await pf.piFlowStart({ scope, clientId: act1ClientId, clientSecret: act1Secret, traceId });
       if (!started.result.ok || !started.flowId) {
         throw new LabError('act1_start_failed', `PingFederate did not open a pi.flow (HTTP ${started.result.status})`, 502, { trace: [started.step] });
       }
       req.session.piFlow = { flowId: started.flowId, verifier: started.verifier, state: started.state, nonce: started.nonce, scope, jar: started.jar };
-      return { flowStarted: true, flowId: started.flowId, status: started.flowStatus, trace: [started.step] };
+      const startTrace = [started.step];
+      req.session.act1StartTrace = startTrace;
+      req.session.act1RunHandle = runHandle;
+      return { flowStarted: true, flowId: started.flowId, status: started.flowStatus, trace: startTrace };
     }
 
     // Phase 2: submit the credentials (the password is kept in session memory only so Act 4's
     // access-denied case can re-probe with a forbidden scope; never returned by any API).
+    // A parked handle already admits this phase; otherwise admit a retry before contacting PF.
+    // Admission occurs before local validation so a stale request cannot consume the newest run's handle.
+    const runHandle = req.res.locals.runHandle = req.session.act1RunHandle || beginRun(req, 'act1');
     requireFields(body, ['password']);
     const run = req.session.piFlow || {};
+    const startTrace = req.session.act1StartTrace || [];
+    if (!runHandle) throw new LabError('flow_mismatch', 'This sign-in did not open a recorded run; start Act 1 again', 409);
     if (run.flowId !== str(body.flowId)) throw new LabError('flow_mismatch', 'This flow id is not the one this session opened', 409);
-    if (str(body.password)) req.session.secrets.password = str(body.password);
-    if (str(body.username)) req.session.username = str(body.username);
-    const submitted = await pf.piFlowSubmit({
-      flowId: str(body.flowId), verifier: run.verifier, state: run.state, nonce: run.nonce,
-      username: str(body.username) || 'demouser', password: str(body.password), scope,
-      clientId: act1ClientId, clientSecret: act1Secret, traceId, jar: run.jar ?? {},
-    });
-    const trace = [submitted.step];
-    if (submitted.badState) throw new LabError('act1_failed', 'The code came back with the wrong state; the lab refuses it', 502, { trace });
-    if (!submitted.tokens) {
-      if (submitted.incomplete) throw new LabError('act1_step_unsupported', `PingFederate asked for a step this lab does not drive (${submitted.incomplete})`, 409, { trace });
-      throw new LabError('act1_failed', `The pi.flow sign-in was refused (HTTP ${submitted.result.status})`, submitted.result.status === 400 ? 401 : 502, { trace });
-    }
-    const tokens = { ...submitted.tokens };
-    if (tokens.refresh_token) {
-      const refresh = await pf.refreshGrant({
-        refreshToken: tokens.refresh_token, scope,
-        clientId: act1ClientId, clientSecret: act1Secret, traceId,
+    if (req.session.act1SubmittingFlowId === run.flowId) throw new LabError('act1_in_progress', 'This sign-in is already being submitted; wait for its response', 409);
+    req.session.act1SubmittingFlowId = run.flowId;
+    let submitted;
+    try {
+      // Keep the whole credential-and-refresh phase exclusive for this parked flow.
+      submitted = await pf.piFlowSubmit({
+        flowId: str(body.flowId), verifier: run.verifier, state: run.state, nonce: run.nonce,
+        username: str(body.username) || 'demouser', password: str(body.password), scope,
+        clientId: act1ClientId, clientSecret: act1Secret, traceId, jar: run.jar ?? {},
       });
-      trace.push(refresh.step);
-      if (refresh.result.ok && refresh.result.json?.id_token) tokens.id_token = refresh.result.json.id_token;
+      // A refused duplicate must not replace the in-flight attempt's stored credentials.
+      if (str(body.password)) req.session.secrets.password = str(body.password);
+      if (str(body.username)) req.session.username = str(body.username);
+      const trace = submitted.steps || [submitted.step];
+      const allTrace = [...startTrace, ...trace];
+      if (!submitted.tokens) {
+        // Every no-token outcome finishes this request's handle. Park an unused handle for a retry
+        // before throwing; at capacity the next submission instead obtains admission before PF.
+        if (runHandle === req.session.act1RunHandle) req.session.act1RunHandle = req.session.evidence.begin(req.session.workspace, 'act1');
+      }
+      if (submitted.badState) throw new LabError('act1_failed', 'The code came back with the wrong state; the lab refuses it', 502, { trace: allTrace });
+      if (!submitted.tokens) {
+        if (submitted.incomplete) throw new LabError('act1_step_unsupported', `PingFederate asked for a step this lab does not drive (${submitted.incomplete})`, 409, { trace: allTrace });
+        throw new LabError('act1_failed', `The pi.flow sign-in was refused (HTTP ${submitted.result.status})`, submitted.result.status === 400 ? 401 : 502, { trace: allTrace });
+      }
+      const tokens = { ...submitted.tokens };
+      if (tokens.refresh_token) {
+        const refresh = await pf.refreshGrant({
+          refreshToken: tokens.refresh_token, scope,
+          clientId: act1ClientId, clientSecret: act1Secret, traceId,
+        });
+        trace.push(refresh.step);
+        allTrace.push(refresh.step);
+        if (refresh.result.ok && refresh.result.json?.id_token) tokens.id_token = refresh.result.json.id_token;
+      }
+      // A late successful attempt may publish its own captured trace but must not replace a newer flow.
+      if (req.session.piFlow?.flowId === run.flowId && req.session.act1RunHandle === runHandle) {
+        req.session.tokens.act1 = tokens;
+        req.session.piFlow = null;
+        delete req.session.act1StartTrace;
+        delete req.session.act1RunHandle;
+      }
+      return finishEvidence(req, runHandle, {
+        tokens: {
+          accessToken: tokenView(tokens.access_token),
+          refreshToken: tokens.refresh_token ? tokenView(tokens.refresh_token) : null,
+          idToken: tokens.id_token ? tokenView(tokens.id_token) : null,
+        },
+        trace,
+      }, allTrace);
+    } finally {
+      if (req.session.act1SubmittingFlowId === run.flowId) req.session.act1SubmittingFlowId = null;
     }
-    req.session.tokens.act1 = tokens;
-    req.session.piFlow = null;
-    return {
-      tokens: {
-        accessToken: tokenView(tokens.access_token),
-        refreshToken: tokens.refresh_token ? tokenView(tokens.refresh_token) : null,
-        idToken: tokens.id_token ? tokenView(tokens.id_token) : null,
-      },
-      trace,
-    };
-  }));
+  })));
 
   // Act 2: RFC 8693 exchange for the ID-JAG, in three subject variants.
-  app.post('/api/flow/act2', wrap(async (req) => {
+  app.post('/api/flow/act2', wrap(current(async (req) => {
     const body = req.body || {};
+    const runHandle = req.res.locals.runHandle || req.session.evidence.begin(req.session.workspace, 'act2');
     const kind = str(body.subjectKind);
     if (!SUBJECT_TYPES.includes(kind)) throw new LabError('bad_subject_kind', `subjectKind must be one of ${SUBJECT_TYPES.join(', ')}`, 400);
     const act2ClientId = str(body.clientId) || 'idjag-ac-client';
@@ -230,8 +313,8 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const idJag = ex.result.json?.issued_token || ex.result.json?.access_token || null;
     req.session.idJag = idJag;
     req.session.tokens.act2 = ex.result.json || {};
-    return { idJag: tokenView(idJag), idJagHeader: pf.jwtView(idJag)?.header || null, idJagClaims: pf.jwtView(idJag)?.claims || null, tokenType: ID_JAG_TOKEN_TYPE, trace: [ex.step] };
-  }));
+    return finishEvidence(req, runHandle, { idJag: tokenView(idJag), idJagHeader: pf.jwtView(idJag)?.header || null, idJagClaims: pf.jwtView(idJag)?.claims || null, tokenType: ID_JAG_TOKEN_TYPE, trace: [ex.step] }, [ex.step]);
+  })));
 
   // Trace inspection only selects recorded, already-redacted data; unexpected keys are empty, not object lookups.
   app.post('/api/trace/last', wrap(async (req) => {
@@ -240,8 +323,9 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   }));
 
   // Act 3a: jwt-bearer redeem of the ID-JAG at the resource-AS client.
-  app.post('/api/flow/act3/redeem', wrap(async (req) => {
+  app.post('/api/flow/act3/redeem', wrap(current(async (req) => {
     const body = req.body || {};
+    const runHandle = req.res.locals.runHandle;
     // Demo default: the resource-AS client from the SE guide setup, so only the password is required.
     const clientId = str(body.clientId) || 'idjag-ras-client';
     const clientSecret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
@@ -256,15 +340,16 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     if (!r.result.ok) {
       // A refused redeem is a teaching moment (expired ID-JAG, wrong audience, wrong client),
       // not a lab error: surface it as a soft refusal the UI renders green.
-      return { redeemRefusal: true, pfStatus: r.result.status, pfError: r.result.json?.error || null, pfErrorDescription: r.result.json?.error_description || null, trace: [r.step] };
+      return finishEvidence(req, runHandle, { redeemRefusal: true, expected: true, refused: true, pfStatus: r.result.status, pfError: r.result.json?.error || null, pfErrorDescription: r.result.json?.error_description || null, trace: [r.step] }, [r.step]);
     }
     req.session.tokens.act3 = r.result.json || {};
-    return { tokens: { accessToken: tokenView(r.result.json?.access_token) }, trace: [r.step] };
-  }));
+    return finishEvidence(req, runHandle, { tokens: { accessToken: tokenView(r.result.json?.access_token) }, trace: [r.step] }, [r.step]);
+  })));
 
   // Act 3b: introspection with a third client.
-  app.post('/api/flow/act3/introspect', wrap(async (req) => {
+  app.post('/api/flow/act3/introspect', wrap(current(async (req) => {
     const body = req.body || {};
+    const runHandle = req.res.locals.runHandle;
     const clientId = str(body.clientId) || 'idjag-introspect';
     const clientSecret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
     if (!clientSecret) throw new LabError('missing_field', 'clientSecret is required (or run Act 1 first to store one)', 400);
@@ -274,8 +359,8 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const r = await pf.introspect({ token, clientId, clientSecret, traceId });
     req.session.tracesByStep.introspect = [r.step];
     if (!r.result.ok) throw new LabError('act3_introspect_failed', `Introspection was refused (HTTP ${r.result.status})`, 502, { trace: [r.step] });
-    return { introspection: safeBody(r.result.json), trace: [r.step] };
-  }));
+    return finishEvidence(req, runHandle, { introspection: safeBody(r.result.json), trace: [r.step] }, [r.step]);
+  })));
 
   // Act 4: refusal cases. Each case makes the same kind of call with deliberately wrong inputs and returns
   // PingFederate's error as the teaching payload.
@@ -285,10 +370,11 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     invalid_grant: { desc: 'A forged/garbage assertion is redeemed (invalid_grant)' },
     access_denied: { desc: 'A scope outside the client allowlist is refused at the grant (invalid_scope)' },
   };
-  app.post('/api/flow/act4/:case', wrap(async (req) => {
+  app.post('/api/flow/act4/:case', wrap(current(async (req) => {
     const caseName = req.params.case;
     if (!Object.hasOwn(ACT4, caseName)) throw new LabError('unknown_case', `Unknown refusal case: ${caseName}`, 404);
     const body = req.body || {};
+    const runHandle = req.res.locals.runHandle;
     const traceId = newTraceId();
     let step;
     const act1 = req.session.tokens.act1 || {};
@@ -339,16 +425,18 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       step = r.step; result = r.result;
     }
     req.session.tracesByStep[`act4:${caseName}`] = [step];
-    return {
+    const refused = Number(result.status) >= 400 && Number(result.status) < 500 && Boolean(result.json?.error);
+    return finishEvidence(req, runHandle, {
       case: caseName,
       description: ACT4[caseName].desc,
       expected: true,
+      refused,
       pfStatus: result.status,
       pfError: result.json?.error || null,
       pfErrorDescription: result.json?.error_description || null,
       trace: [step],
-    };
-  }));
+    }, [step]);
+  })));
 
   // Config inspector: the runtime's public JWKS. No auth, no secrets.
   app.get('/api/jwks', wrap(async () => {

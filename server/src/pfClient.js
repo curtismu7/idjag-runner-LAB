@@ -182,7 +182,7 @@ export function createPfClient({ outbound, settings, now = Date.now }) {
       params: { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: REDIRECT_URI },
       traceId,
     });
-    return { result: token.result, step: token.step, tokens: token.result.ok ? token.result.json : null };
+    return { result: token.result, steps: [step, token.step], tokens: token.result.ok ? token.result.json : null };
   }
 
   // Act 1b: refresh grant (PingFederate issues an ID token on the refresh grant when OIDC is on the client).

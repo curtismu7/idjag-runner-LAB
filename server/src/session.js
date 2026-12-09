@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { createRunEvidence } from './runEvidence.js';
 
 // Server-side flow sessions, in memory only. The browser holds an unguessable id in an HttpOnly, SameSite=Strict
 // cookie; tokens, the ID-JAG and trace runs live here and never leave the server. Client secrets are held only in
@@ -14,15 +15,19 @@ export const validWorkspace = (value) => typeof value === 'string' && WORKSPACE.
 export const MAX_SESSIONS = 200;
 export const IDLE_TTL_MS = 8 * 60 * 60 * 1000;
 
-export function emptyState() {
+export function emptyState({ now = Date.now } = {}) {
   // tokens hold the session's issued values; secrets hold per-client secrets write-only.
-  return { tokens: {}, idJag: null, tracesByStep: {}, secrets: {} };
+  return { tokens: {}, idJag: null, tracesByStep: {}, secrets: {}, act1RunHandle: null, act1SubmittingFlowId: null, evidence: createRunEvidence({ now }) };
 }
 
 export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = false } = {}) {
   const live = new Map();
+  const epochs = new Map();
   const keyOf = (id, workspace) => `${id}|${workspace}`;
   const sessionsOf = (id) => [...live.values()].filter((s) => s.id === id);
+  const epoch = (workspace) => epochs.get(workspace) || 0;
+  const isCurrent = (capture) => Boolean(capture) && capture.epoch === epoch(capture.workspace)
+    && live.get(keyOf(capture.id, capture.workspace)) === capture.session;
 
   function readWorkspace(headers) {
     const raw = headers[WORKSPACE_HEADER];
@@ -59,17 +64,19 @@ export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = fa
     if (session && now() - session.lastSeen > IDLE_TTL_MS) { live.delete(session.key); session = null; }
     if (!session) {
       if (req.method === 'GET' || req.method === 'HEAD') {
-        req.session = { id: null, workspace, lastSeen: now(), ...emptyState() };
+        req.session = { id: null, workspace, lastSeen: now(), ...emptyState({ now }) };
+        req.session.evidence = null; // an unstored read-only session has no run history or run-creation authority
         return next();
       }
       if (!id || sessionsOf(id).length === 0) { id = newId(); setCookie(res, id); }
-      session = { id, workspace, key: keyOf(id, workspace), lastSeen: now(), ...emptyState() };
+      session = { id, workspace, key: keyOf(id, workspace), lastSeen: now(), ...emptyState({ now }) };
     }
     session.lastSeen = now();
     live.delete(session.key);
     live.set(session.key, session);
     evict();
     req.session = session;
+    req.sessionCapture = { session, id: session.id, workspace, epoch: epoch(workspace) };
     return next();
   }
 
@@ -80,7 +87,11 @@ export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = fa
 
   // Reset: clears tokens, the ID-JAG, traces and secrets for this session.
   function reset(session) {
+    epochs.set(session.workspace, epoch(session.workspace) + 1);
+    live.delete(session.key);
+    session.evidence.clear();
     Object.assign(session, emptyState());
+    live.set(session.key, session);
     return { ok: true };
   }
 
@@ -93,5 +104,5 @@ export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = fa
 
   const clear = () => live.clear();
 
-  return { middleware, destroy, reset, resetWorkspace, inWorkspace, clear, size: () => live.size };
+  return { middleware, destroy, reset, resetWorkspace, inWorkspace, isCurrent, clear, size: () => live.size };
 }

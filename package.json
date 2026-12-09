@@ -9,11 +9,17 @@
     "server",
     "web"
   ],
+  "overrides": {
+    "jsdom": "26.1.0"
+  },
   "scripts": {
     "test": "npm test --workspaces --if-present",
     "start": "npm run start --workspace server",
     "build": "npm run build -w web",
     "doctor": "node scripts/doctor.mjs",
     "reset": "node scripts/reset.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
   }
 }

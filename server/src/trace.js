@@ -12,7 +12,7 @@ export const SECRET_KEYS = new Set([
   'client_secret', 'password', 'refresh_token', 'authorization', 'client_assertion', 'client_secret',
   'assertion', 'cookie', 'set-cookie',
 ]);
-export const TOKEN_KEYS = new Set(['access_token', 'id_token', 'subject_token', 'actor_token', 'id_jag']);
+export const TOKEN_KEYS = new Set(['access_token', 'id_token', 'subject_token', 'actor_token', 'id_jag', 'issued_token']);
 const SHORTEN_KEYS = new Set(['state', 'nonce', 'jti']);
 
 const kindOf = (text) => (text.split('.').length === 3 ? 'JWT' : 'opaque');

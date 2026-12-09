@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api, WORKSPACE } from './api.js';
 import FlowTab from './FlowTab.jsx';
 import TraceTab from './TraceTab.jsx';
 import InspectorTab from './InspectorTab.jsx';
 import AboutTab from './AboutTab.jsx';
 import TalkTrackTab from './TalkTrackTab.jsx';
+import SeGuideTab from './SeGuideTab.jsx';
 import DiagramView from './DiagramView.jsx';
 import { DiagramTab } from './DiagramTab.jsx';
-import ShelfLink from './components/ShelfLink.jsx';
+import ShellBar from './top-menu/ShellBar.jsx';
 import VerifyMark from './components/VerifyMark.jsx';
-import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx';
+import { applyFontSize } from './top-menu/TopMenu.jsx';
 import HelpDialog from './help-dialog/HelpDialog.jsx';
 import ModeModal from './mode-modal/ModeModal.jsx';
 import { HELP_SECTIONS } from './helpContent';
@@ -25,6 +26,7 @@ const TABS = [
   { id: 'flow', label: 'Flow' },
   { id: 'trace', label: 'Trace' },
   { id: 'jwks', label: 'JWKS / Inspector' },
+  { id: 'guide', label: 'Setup guide' },
   { id: 'diagram', label: 'Diagram' },
   { id: 'about', label: 'About' },
   { id: 'talk', label: 'Talk track' },
@@ -71,6 +73,13 @@ export default function App() {
   const [presenter, setPresenter] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [resetCount, setResetCount] = useState(0);
+  const [consoleExtra, setConsoleExtra] = useState(null);
+  const shellExtras = React.useMemo(() => (
+    <VerifyMark id="idjag-runner" headers={{ 'X-Lab-Workspace': WORKSPACE }} />
+  ), []);
+  const onConsoleViewChange = useCallback((view, extra) => {
+    setConsoleExtra({ node: <>{shellExtras}{extra?.node}</>, sheet: <>{shellExtras}{extra?.sheet}</> });
+  }, [shellExtras]);
 
   const reset = async () => {
     try { await api('/api/reset', { method: 'POST', body: {} }); } catch { /* reset the view anyway */ }
@@ -120,44 +129,41 @@ export default function App() {
 
   return (
     <div className={`app${presenter ? ' app--presenter' : ''}`}>
-      <header className="shell-bar">
-        <span className="shell-brand">ID-JAG Runner <small>real PingFederate</small></span>
-        <nav className="shell-nav" aria-label="Sections">
-          {TABS.map((t) => (
-            <button key={t.id} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
-        </nav>
-        <TopMenu
-          theme={{ value: theme, onChange: setTheme }}
-          fontSize={{ value: fontStep, onChange: setFontStep }}
-          help={{ onClick: () => setHelpOpen(true), title: 'What this lab is, and what is simulated' }}
-          version={info?.version || null}
-          onReset={reset}
-          extra={<span className="shell-runtime" title="Configured PingFederate runtime">{runtimeUrl}</span>}
-          present={{ active: presenter, onToggle: () => setPresenter((v) => !v) }}
-          talkTrack={{ active: tab === 'talk', onToggle: () => setTab('talk') }}
-        >
-          <ShelfLink headers={{ 'X-Lab-Workspace': WORKSPACE }} />
-          <VerifyMark id="idjag-runner" headers={{ 'X-Lab-Workspace': WORKSPACE }} />
-        </TopMenu>
-      </header>
-      <main className="page">
-        {presenter && tab !== 'talk' ? (
-          <aside className="presenter-say" aria-label="Talk track">
-            {sayFor(sayLines, tab).map((l, i) => (
-              <p key={i} className={/^\d+\./.test(l) ? 'talk__step' : ''}>{l}</p>
-            ))}
-          </aside>
-        ) : null}
-        {tab === 'flow' ? <FlowTab key={`flow-${resetCount}`} /> : null}
-        {tab === 'trace' ? <TraceTab key={`trace-${resetCount}`} /> : null}
-        {tab === 'jwks' ? <InspectorTab runtimeUrl={runtimeUrl} onRuntimeChanged={setRuntimeUrl} /> : null}
-        {tab === 'diagram' ? <DiagramTab /> : null}
-        {tab === 'about' ? <AboutTab /> : null}
-        {tab === 'talk' ? <TalkTrackTab /> : null}
-      </main>
+      <ShellBar
+        brand={{ name: 'ID-JAG Runner', logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }}
+        nav={{ items: TABS, current: tab, onSelect: setTab }}
+        theme={{ value: theme, onChange: setTheme }}
+        fontSize={{ value: fontStep, onChange: setFontStep }}
+        help={{ onClick: () => setHelpOpen(true), title: 'What this lab is, and what is simulated' }}
+        version={info?.demo?.version ? `v${info.demo.version}` : null}
+        onReset={reset}
+        shelf={{ headers: { 'X-Lab-Workspace': WORKSPACE } }}
+        extra={tab === 'flow' ? consoleExtra : null}
+        present={{ active: presenter, onToggle: () => setPresenter((v) => !v) }}
+        talkTrack={{ active: tab === 'talk', onToggle: () => setTab('talk') }}
+      >
+        <VerifyMark id="idjag-runner" headers={{ 'X-Lab-Workspace': WORKSPACE }} />
+      </ShellBar>
+      <div hidden={tab !== 'flow'} aria-hidden={tab !== 'flow' || undefined} inert={tab !== 'flow'}>
+        <FlowTab key={`flow-${resetCount}`} shellBar={{ brand: { name: 'ID-JAG Runner' } }} externalHeader onViewChange={onConsoleViewChange} onReset={reset} />
+      </div>
+      <div hidden={tab === 'flow'}>
+        <main className="page">
+          {presenter && tab !== 'talk' ? (
+            <aside className="presenter-say" aria-label="Talk track">
+              {sayFor(sayLines, tab).map((l, i) => (
+                <p key={i} className={/^\d+\./.test(l) ? 'talk__step' : ''}>{l}</p>
+              ))}
+            </aside>
+          ) : null}
+          {tab === 'trace' ? <TraceTab key={`trace-${resetCount}`} /> : null}
+          {tab === 'jwks' ? <InspectorTab runtimeUrl={runtimeUrl} onRuntimeChanged={setRuntimeUrl} /> : null}
+          {tab === 'guide' ? <SeGuideTab /> : null}
+          {tab === 'diagram' ? <DiagramTab /> : null}
+          {tab === 'about' ? <AboutTab /> : null}
+          {tab === 'talk' ? <TalkTrackTab /> : null}
+        </main>
+      </div>
       <ModeModal mode="real" lines={MODE_LINES} storageKey="ilr-mode" />
       <HelpDialog isOpen={helpOpen} onClose={() => setHelpOpen(false)} sections={HELP_SECTIONS} docsUrl='https://github.com/curtismu7/idjag-runner-LAB#readme' />
     </div>
