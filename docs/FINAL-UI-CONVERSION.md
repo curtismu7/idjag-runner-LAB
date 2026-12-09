@@ -171,6 +171,21 @@ part of this diff and were not incorporated into these pinned copies.
   screenshots inspected. Exact-patch reconstruction and a clean independent execution-backed
   review are required before the owner-requested commit, PR or merge.
 
+## Independent acceptance
+
+The exact 199-file patch SHA-256 `14e3f3125ed699c3efaf875f65d9faa635416dc17f566dd2bf0d4a102e0fb419`
+was independently reconstructed from base `99e4b55df70d84a4c18a8def4bf2346f7c77f283`
+to tree `eb7036198153c1bf5c383760a3509a41764b33d9` in two clean worktrees. Independent
+review `ses_da4a50e6cffechMA149a6PSfq3` returned **ACCEPTABLE** with no execution-backed
+defects. It reproduced all **55 server tests**, **1,145 web tests / 1 skipped across 47
+files**, production build, doctor, approved-waiver conformance, pin checks, attribution
+scan and audit-0 in the reconstructed tree. Its additional delayed Act 1 credential +
+Reset reproduction returned only **409 session_reset**, without a run, hops, record or
+restored tokens; the subsequent reset-session Act 3 request still reported `no_id_jag`.
+The earlier static-only review `ses_da4a92db4ffehzRMMEPZd5vQ3W` could not execute its
+gate and was therefore not treated as acceptance. The reviewed conversion was committed
+as `fd6cc81`; PR/CI/merge follow, with no deployment.
+
 ## Remaining operator checks
 
 The browser walks used only the isolated `127.0.0.1:4781` fake-PF fixture and
