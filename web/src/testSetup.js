@@ -15,6 +15,15 @@ class ResizeObserverStub {
   disconnect() {}
 }
 window.ResizeObserver = window.ResizeObserver || ResizeObserverStub;
+globalThis.DOMMatrixReadOnly = globalThis.DOMMatrixReadOnly || class { constructor() { this.m22 = 1; } };
+Object.defineProperties(HTMLElement.prototype, {
+  offsetWidth: { configurable: true, get() { return 200; } },
+  offsetHeight: { configurable: true, get() { return 80; } },
+});
+// jsdom has no native scrolling geometry; kit tests independently spy on these methods.
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = function scrollIntoView() {};
+if (typeof Element !== 'undefined' && !Element.prototype.scrollTo) Element.prototype.scrollTo = function scrollTo() {};
+window.scrollTo = () => {};
 
 // jsdom does not implement the native dialog show/close methods.
 if (typeof HTMLDialogElement !== 'undefined') {

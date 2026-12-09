@@ -23,10 +23,10 @@ beforeEach(() => {
 });
 
 describe('App shell', () => {
-  it('renders the four tabs and opens on a REAL modal that says it drives a real PingFederate, with no banner on any tab', () => {
+  it('renders the existing destinations and opens on a REAL modal that says it drives a real PingFederate, with no banner on any tab', () => {
     render(<App />);
-    for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'About']) {
-      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Setup guide', 'About']) {
+      expect(screen.getByRole('link', { name: label })).toBeTruthy();
     }
     const modal = screen.getByTestId('mode-modal');
     expect(modal.dataset.mode).toBe('real');
@@ -35,10 +35,24 @@ describe('App shell', () => {
     expect(modal.textContent).toMatch(/Every call and token is real/);
     expect(modal.textContent).toMatch(/preset demo PingFederate/);
     expect(modal.textContent).toMatch(/diagrams \(Diagram and Flow tabs\) are illustrations only/);
-    for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Diagram', 'About']) {
-      fireEvent.click(screen.getByRole('button', { name: label }));
+    for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Setup guide', 'Diagram', 'About']) {
+      fireEvent.click(screen.getByRole('link', { name: label }));
       expect(document.querySelector('.banner')).toBeNull();
       expect(screen.getByTestId('mode-modal')).toBeTruthy();
+    }
+  });
+
+  it('keeps the protocol agent and its sign-in dialog mounted across every destination', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with pi.flow', exact: true }));
+    expect(screen.getByTestId('signin-dialog')).toHaveAttribute('open');
+    const opener = screen.getByTestId('open-signin');
+    for (const label of ['Trace', 'JWKS / Inspector', 'Diagram', 'Setup guide', 'About', 'Talk track', 'Flow']) {
+      fireEvent.click(screen.getByRole('link', { name: label }));
+      expect(screen.getByTestId('console-view')).toBeInTheDocument();
+      expect(screen.getByTestId('signin-dialog')).toHaveProperty('open', true);
+      expect(screen.getByTestId('open-signin')).toBe(opener);
     }
   });
 
@@ -51,14 +65,25 @@ describe('App shell', () => {
     expect(screen.queryByTestId('mode-modal')).toBeNull();
   });
 
-  it('shows the runtime host in the header from /api/info', async () => {
+  it('keeps the setup guide and its Postman downloads reachable', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('link', { name: 'Setup guide' }));
+    expect(screen.getByRole('heading', { name: 'Set up PingFederate + Postman' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'PingFederate-IDJAG-Setup.postman_collection.json' })).toHaveAttribute('href', '/PingFederate-IDJAG-Setup.postman_collection.json');
+    expect(screen.getByTitle('ID-JAG on PingFederate: SE guide')).toHaveAttribute('src', '/idjag-se-guide.html');
+  });
+
+  it('shows the current version in the shared Help menu from /api/info', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ runtimeUrl: 'https://pf-runtime.example', workspace: 'w1', mode: 'live' }),
+      json: () => Promise.resolve({ demo: { version: '0.1.0' }, runtimeUrl: 'https://pf-runtime.example', workspace: 'w1', mode: 'live' }),
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
-    await screen.findByText('https://pf-runtime.example');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/info', expect.anything()));
+    await vi.waitFor(() => expect(screen.getByTestId('help-menu')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('help-menu'));
+    expect(await screen.findByRole('menuitem', { name: "What's new in v0.1.0" })).toBeTruthy();
     expect(fetchMock.mock.calls.every(([, init]) => init.headers['X-Lab-Workspace'] === WORKSPACE)).toBe(true);
     vi.unstubAllGlobals();
   });
@@ -67,9 +92,9 @@ describe('App shell', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ runtimeUrl: 'https://x.example', trace: [], keys: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
-    await screen.findByText('https://x.example');
-    fireEvent.click(screen.getByRole('button', { name: 'JWKS / Inspector' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Fetch JWKS' }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/info', expect.anything()));
+    fireEvent.click(screen.getByRole('link', { name: 'JWKS / Inspector' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Fetch JWKS' }));
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
     for (const [path, init] of fetchMock.mock.calls) {
       expect(path.startsWith('/api/')).toBe(true);
@@ -90,7 +115,7 @@ describe('modal pi.flow login', () => {
     expect(screen.queryByLabelText('Password')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sign in to PingFederate' });
-    expect(dialog).toBeTruthy();
+    expect(dialog.parentElement).toBe(document.body);
     fireEvent.submit(dialog.querySelector('form'));
     await screen.findByLabelText('Username');
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'test-user' } });
@@ -215,7 +240,7 @@ describe('Act 4 expected-refusal styling', () => {
   it('an Act 4 run renders the green refusal line with the PF error', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ case: 'forged-assertion', expected: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'Assertion is not valid', trace: [{ id: 's1', title: 'call', request: { method: 'POST', url: 'https://x.example', headers: {} }, response: { status: 400, body: { error: 'invalid_grant' } } }] }),
+      json: () => Promise.resolve({ case: 'forged-assertion', expected: true, refused: true, pfStatus: 400, pfError: 'invalid_grant', pfErrorDescription: 'Assertion is not valid', trace: [{ id: 's1', title: 'call', request: { method: 'POST', url: 'https://x.example', headers: {} }, response: { status: 400, body: { error: 'invalid_grant' } } }] }),
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
@@ -254,7 +279,7 @@ describe('Act 4 expected-refusal styling', () => {
   });
 
   it('retains the client secret for the later acts when the credentials leave the page', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ expected: true, pfError: 'invalid_grant', trace: [] }) });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ expected: true, refused: true, pfStatus: 400, pfError: 'invalid_grant', trace: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     fireEvent.click(screen.getByRole('button', { name: /forged assertion/i }));
@@ -316,7 +341,9 @@ describe('secret hygiene', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Sign in again (pi.flow)' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again (pi.flow)' }));
+    expect(await screen.findByLabelText('Client ID')).toBeTruthy();
     expect(screen.queryByLabelText('Password')).toBeNull();
     expect(document.getElementById('f-pass')).toBeNull();
     expect(document.querySelector('dialog').textContent).not.toContain('hunter2');
@@ -329,9 +356,10 @@ describe('secret hygiene', () => {
 
   it('the persisted theme preference never holds secrets', () => {
     render(<App />);
-    fireEvent.change(screen.getByTestId('theme-select'), { target: { value: 'dark' } });
+    fireEvent.click(screen.getByTestId('view-menu'));
+    fireEvent.click(screen.getByTestId('view-theme-dark'));
     expect(localStorage.getItem('idjag_theme')).toBe('dark');
-    fireEvent.change(screen.getByTestId('theme-select'), { target: { value: 'auto' } });
+    fireEvent.click(screen.getByTestId('view-theme-auto'));
     expect(localStorage.getItem('idjag_theme')).toBeNull();
   });
 });

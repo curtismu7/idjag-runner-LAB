@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createApp, DEMO } from '../src/app.js';
+import { createApp, DEMO, errorHandler } from '../src/app.js';
 import { createFakePf, USER, AC, RESOURCE, INTROSPECT, RESOURCE_URI, ID_JAG } from './fakepf.js';
 
 // Act 1 as the page does it: open the pi.flow, then submit the credentials. Returns the submit response.
@@ -124,7 +124,7 @@ test('full happy flow: act1 password+refresh, act2 all three exchange variants, 
   assert.ok(act1.body.tokens.accessToken);
   assert.ok(act1.body.tokens.refreshToken);
   assert.ok(act1.body.tokens.idToken);
-  assert.ok(Array.isArray(act1.body.trace) && act1.body.trace.length === 2); // pi.flow submit + the token hop
+  assert.ok(Array.isArray(act1.body.trace) && act1.body.trace.length === 3); // pi.flow credentials, authorization-code exchange, then refresh
   for (const s of act1.body.trace) {
     assert.match(s.request.headers.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   }
@@ -166,6 +166,498 @@ test('full happy flow: act1 password+refresh, act2 all three exchange variants, 
   assert.ok(Array.isArray(jwks.body.keys) && jwks.body.keys.length > 0);
 });
 
+test('local prerequisites and a failed act1 do not fabricate an empty run; both sign-in phases share one run', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  const jar = {};
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(jar.cookie ? { Cookie: jar.cookie } : {}) });
+    const cookie = r.headers.get('set-cookie');
+    if (cookie) jar.cookie = cookie.split(';')[0];
+    return r;
+  };
+  const missing = await call('/api/flow/act2', { subjectKind: 'id_token', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(missing.status, 409);
+  assert.equal(missing.body.error, 'no_subject_token');
+  assert.equal('runId' in missing.body, false);
+  assert.equal(ctx.pf.hops.length, 0);
+  const start1 = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(start1.body.flowStarted, true);
+  const finish = await call('/api/flow/act1', { flowId: start1.body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(finish.status, 200);
+  assert.equal(start1.body.runId, undefined, 'phase 1 is not a completed evidence run');
+  assert.deepEqual(finish.body.hops.map((hop) => hop.response.status), [200, 200, 200, 200]);
+  assert.deepEqual(finish.body.hops.map((hop) => hop.kind), ['sign-in', 'sign-in', 'sign-in', 'sign-in']);
+  assert.deepEqual(finish.body.trace.map((hop) => hop.id), ['act1-piflow-credentials', 'act1-token', 'act1-refresh'], 'the public phase-2 trace retains credentials, code exchange and refresh');
+  assert.match(finish.body.trace[0].request.url, /\/pf-ws\/authn\/flows\//);
+  assert.equal(finish.body.trace[0].request.params.username, USER.username);
+  assert.equal(finish.body.trace[0].response.status, 200);
+  assert.deepEqual(finish.body.record.rows.map((row) => row.detail?.step).filter(Boolean), ['act1-piflow-start', 'act1-piflow-credentials', 'act1-token', 'act1-refresh'], 'the run record retains every actual call in order');
+  assert.equal(finish.body.runId.length, 32);
+  assert.equal(finish.body.record.runId, '<id>', 'the shared record masks the correlation id');
+  const refused = await act1Flow(call, { password: 'wrong' });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.body.failed, true);
+  assert.equal(refused.body.hops.at(-1).verdict, 'deny');
+  assert.equal(refused.body.record.rows.some((row) => row.origin === 'logged' || row.origin === 'simulated'), false);
+});
+
+test('local LabErrors retain their JSON response without a protocol run', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const cases = [
+    ['Act4 case', '/api/flow/act4/does-not-exist', {}, 404, 'unknown_case'],
+    ['Act4 secret', '/api/flow/act4/invalid_grant', { clientId: 'custom' }, 400, 'missing_field'],
+    ['act2', '/api/flow/act2', { subjectKind: 'id_token', clientId: AC.clientId, clientSecret: AC.clientSecret }, 409, 'no_subject_token'],
+    ['bad subjectKind', '/api/flow/act2', {}, 400, 'bad_subject_kind'],
+    ['Act2 secret', '/api/flow/act2', { subjectKind: 'id_token', clientId: 'custom' }, 400, 'missing_field'],
+    ['Act3 redeem', '/api/flow/act3/redeem', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret }, 409, 'no_id_jag'],
+    ['Act3 introspect', '/api/flow/act3/introspect', { clientId: INTROSPECT.clientId, clientSecret: INTROSPECT.clientSecret }, 409, 'no_token'],
+    ['Act1 foreign flow', '/api/flow/act1', { flowId: 'foreign', password: 'synthetic-password' }, 409, 'flow_mismatch'],
+  ];
+  for (const [label, path, body, status, error] of cases) {
+    const result = await call(path, body);
+    assert.equal(result.status, status, `${label}: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.error, error, label);
+    for (const key of ['runId', 'hops', 'record', 'failed']) assert.equal(key in result.body, false, `${label} fabricates ${key}`);
+  }
+  const started = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const emptyPassword = await call('/api/flow/act1', { flowId: started.body.flowId, password: '' });
+  assert.equal(emptyPassword.status, 400, JSON.stringify(emptyPassword.body));
+  assert.equal(emptyPassword.body.error, 'missing_field');
+  for (const key of ['runId', 'hops', 'record', 'failed']) assert.equal(key in emptyPassword.body, false);
+  const mismatched = await call('/api/flow/act1', { flowId: 'foreign', password: 'synthetic-password' });
+  assert.equal(mismatched.status, 409, JSON.stringify(mismatched.body));
+  assert.equal(mismatched.body.error, 'flow_mismatch');
+  for (const key of ['runId', 'hops', 'record', 'failed']) assert.equal(key in mismatched.body, false);
+  const completed = await call('/api/flow/act1', { flowId: started.body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  assert.equal(completed.body.hops.length, 4, 'local errors leave the parked sign-in usable');
+  const failedStart = await call('/api/flow/act1', { scope: 'invalid-scope', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(failedStart.status, 502, JSON.stringify(failedStart.body));
+  assert.equal(failedStart.body.error, 'act1_start_failed');
+  assert.equal(failedStart.body.hops.length, 1);
+  assert.equal(failedStart.body.failed, true);
+});
+
+test('a failing read-only JWKS request retains its JSON error without a stored evidence session', async (t) => {
+  const ctx = await start({ failJwks: true });
+  t.after(() => ctx.close());
+  const response = await get(ctx.base, '/api/jwks');
+  assert.equal(response.status, 502, JSON.stringify(response.body));
+  assert.equal(response.body.error, 'jwks_failed');
+  for (const key of ['runId', 'hops', 'record', 'failed']) assert.equal(key in response.body, false);
+});
+
+test('an unrelated JWKS failure cannot consume the pending sign-in run', async (t) => {
+  const ctx = await start({ failJwks: true });
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const started = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(started.status, 200);
+  const failure = await get(ctx.base, '/api/jwks', { Host: host, Cookie: cookie });
+  assert.equal(failure.status, 502, JSON.stringify(failure.body));
+  assert.equal(failure.body.error, 'jwks_failed');
+  assert.equal(failure.body.runId, undefined, 'an unadmitted inspector request must not finish a flow run');
+  const completed = await call('/api/flow/act1', { flowId: started.body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  assert.equal(completed.body.hops.length, 4);
+  assert.ok(completed.body.runId);
+  assert.equal(completed.body.failed, false);
+});
+
+test('local no-trace validation errors do not consume active-run slots or pending evidence', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const started = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(started.status, 200);
+  for (let index = 0; index < 24; index += 1) {
+    const local = await call('/api/flow/act4/does-not-exist', {});
+    assert.equal(local.status, 404, JSON.stringify(local.body));
+    assert.equal(local.body.error, 'unknown_case');
+    assert.equal(local.body.runId, undefined);
+  }
+  const valid = await call('/api/flow/act4/invalid_grant', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret });
+  assert.equal(valid.status, 200, JSON.stringify(valid.body));
+  assert.ok(valid.body.runId, '24 rejected validations must not fill the active-run store');
+  const completed = await call('/api/flow/act1', { flowId: started.body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  assert.equal(completed.body.hops.length, 4, 'unrelated local failures keep the sign-in run parked');
+});
+
+test('unmatched action requests and unexpected failures discard only their own allocated runs', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  const session = await post(ctx.base, '/api/trace/last', { step: 'redeem' }, { Host: host });
+  const cookie = cookieOf(session.headers);
+  assert.ok(cookie);
+  const unmatched = [
+    ['GET', '/api/flow/act2'],
+    ['POST', '/api/flow/act2/unmatched'],
+    ['POST', '/api/flow/act3/redeem/unmatched'],
+    ['POST', '/api/flow/act4/invalid_grant/unmatched'],
+  ];
+  for (let index = 0; index < 24; index += 1) {
+    const [method, path] = unmatched[index % unmatched.length];
+    const missing = method === 'GET'
+      ? await get(ctx.base, path, { Host: host, Cookie: cookie })
+      : await post(ctx.base, path, {}, { Host: host, Cookie: cookie });
+    assert.equal(missing.status, 404, `${method} ${path}: ${JSON.stringify(missing.body)}`);
+  }
+  const warnings = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => warnings.push(args);
+  t.after(() => { console.error = originalConsoleError; });
+  for (let index = 0; index < 23; index += 1) {
+    const ownHandle = { testHandle: index };
+    const discarded = [];
+    const res = { locals: { runAllocated: true, runHandle: ownHandle }, headersSent: false, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    await errorHandler(new Error('synthetic-unexpected-secret'), { session: { evidence: { discard(handle) { discarded.push(handle); } } } }, res, () => {});
+    assert.equal(res.code, 500);
+    assert.deepEqual(res.body, { error: 'server_error' });
+    assert.deepEqual(discarded, [ownHandle], 'a generic error releases only its own request allocation');
+  }
+  const body = { subjectKind: 'id_token', subjectToken: 'synthetic-subject-token', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  const valid = await post(ctx.base, '/api/flow/act2', body, { Host: host, Cookie: cookie });
+  assert.equal(valid.status, 200, JSON.stringify(valid.body));
+  assert.ok(valid.body.runId, 'unmatched GETs and unexpected failures must not consume active-run slots');
+  assert.equal(ctx.pf.hops.length, 1, 'only the valid POST reaches PF');
+  assert.equal(warnings.length, 23);
+});
+
+test('a refused sign-in, repeated refusal, and successful retry each return their own complete run evidence', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const started = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  const submit = (password) => call('/api/flow/act1', { flowId: started.body.flowId, username: USER.username, password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  const refused = await submit('wrong');
+  assert.equal(refused.status, 401);
+  assert.equal(refused.body.failed, true);
+  assert.equal(refused.body.hops.length, 2);
+  const refusedAgain = await submit('wrong-again');
+  assert.equal(refusedAgain.status, 401, JSON.stringify(refusedAgain.body));
+  assert.equal(refusedAgain.body.failed, true);
+  assert.equal(refusedAgain.body.hops.length, 2);
+  assert.ok(refusedAgain.body.runId);
+  assert.notEqual(refusedAgain.body.runId, refused.body.runId);
+  const retried = await submit(USER.password);
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal(retried.body.failed, false, JSON.stringify(retried.body));
+  assert.ok(retried.body.runId);
+  assert.notEqual(retried.body.runId, refused.body.runId);
+  assert.notEqual(retried.body.runId, refusedAgain.body.runId);
+  assert.equal(retried.body.hops.length, 4);
+  assert.equal(retried.body.record.rows.some((row) => row.origin === 'response'), true);
+});
+
+test('a non-400 credential rejection publishes a fresh retry run and usable session tokens', async (t) => {
+  const ctx = await start({ failCredentialStatus: 401 });
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, Cookie: cookie });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const credentials = { username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  const started = await call('/api/flow/act1', credentials);
+  const rejected = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+  assert.equal(rejected.status, 502);
+  assert.equal(rejected.body.error, 'act1_failed');
+  assert.equal(rejected.body.hops.at(-1).response.status, 401);
+  const retried = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal(retried.body.runId.length, 32, 'a finished handle must not be reused for a retry');
+  assert.notEqual(retried.body.runId, rejected.body.runId);
+  assert.equal(retried.body.hops.length, 4);
+  const exchanged = await call('/api/flow/act2', { subjectKind: 'id_token', resource: RESOURCE_URI, clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(exchanged.status, 200, JSON.stringify(exchanged.body));
+  assert.ok(exchanged.body.idJag);
+});
+
+test('wrong-state and incomplete-flow retries each publish a fresh complete run', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, Cookie: cookie });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const credentials = { username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  for (const [outcome, status, error] of [['bad-state', 502, 'act1_failed'], ['incomplete', 409, 'act1_step_unsupported']]) {
+    const started = await call('/api/flow/act1', credentials);
+    ctx.pf.rejectSubmission(outcome);
+    const rejected = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+    assert.equal(rejected.status, status, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.error, error);
+    assert.ok(rejected.body.runId);
+    const retried = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+    assert.equal(retried.status, 200, `${outcome}: ${JSON.stringify(retried.body)}`);
+    assert.equal(retried.body.runId?.length, 32, `${outcome}: a finished run must not be reused`);
+    assert.notEqual(retried.body.runId, rejected.body.runId);
+    assert.equal(retried.body.hops?.length, 4);
+    assert.equal(retried.body.failed, false);
+  }
+});
+
+test('an overlapping sign-in cannot mix flow evidence or clear the newer flow', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, Cookie: cookie });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const credentials = { username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  const first = await call('/api/flow/act1', credentials);
+  assert.equal(first.status, 200);
+  ctx.pf.delaySubmission(first.body.flowId);
+  const firstPending = call('/api/flow/act1', { ...credentials, flowId: first.body.flowId });
+  const deadline = Date.now() + 1_000;
+  while (ctx.pf.receivedSubmission(first.body.flowId) < 1 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(ctx.pf.receivedSubmission(first.body.flowId), 1);
+  const duplicatePending = call('/api/flow/act1', { ...credentials, flowId: first.body.flowId });
+  const duplicate = await Promise.race([duplicatePending, new Promise((done) => setTimeout(() => done({ status: 0, body: { error: 'test_timeout' } }), 250))]);
+  t.after(() => ctx.pf.releaseSubmission(first.body.flowId));
+  assert.equal(duplicate.status, 409, JSON.stringify(duplicate.body));
+  assert.equal(duplicate.body.error, 'act1_in_progress', 'a duplicate must not take the first request handle');
+  assert.equal(duplicate.body.runId, undefined);
+  const second = await call('/api/flow/act1', credentials);
+  assert.equal(second.status, 200);
+  assert.notEqual(second.body.flowId, first.body.flowId);
+  ctx.pf.releaseSubmission(first.body.flowId);
+  const completedFirst = await firstPending;
+  assert.equal(completedFirst.status, 200, JSON.stringify(completedFirst.body));
+  assert.equal(completedFirst.body.hops[0].request.params.state, first.body.trace[0].request.params.state, 'the older response must retain its own authorize trace');
+  assert.notEqual(completedFirst.body.hops[0].request.params.state, second.body.trace[0].request.params.state);
+  const completedSecond = await call('/api/flow/act1', { ...credentials, flowId: second.body.flowId });
+  assert.equal(completedSecond.status, 200, JSON.stringify(completedSecond.body));
+  assert.equal(completedSecond.body.hops[0].request.params.state, second.body.trace[0].request.params.state, 'the older success must leave the newer flow parked');
+  assert.equal(completedSecond.body.hops.length, 4);
+  assert.notEqual(completedSecond.body.runId, completedFirst.body.runId);
+});
+
+test('concurrent sessions have independent recorded run ids and responses', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  const make = () => {
+    let cookie = '';
+    return async (path, body) => {
+      const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+      cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+      return { ...r, cookie };
+    };
+  };
+  const [first, second] = await Promise.all([make(), make()].map((call) => call('/api/flow/act4/invalid_grant', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret })));
+  assert.notEqual(first.body.runId, second.body.runId);
+  assert.notEqual(first.cookie, second.cookie);
+  assert.equal(first.body.pfError, 'invalid_grant');
+  assert.equal(second.body.pfError, 'invalid_grant');
+});
+
+test('a credential refusal at the active-run cap returns its evidence without evicting a live action', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  let flowId;
+  for (let i = 0; i < 24; i += 1) {
+    const response = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    flowId = response.body.flowId;
+  }
+  const refused = await call('/api/flow/act1', { flowId, password: 'synthetic-wrong-password', username: USER.username, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  // The current session's flow was opened by the 24th start; its response must not depend on parking another run.
+  assert.equal(refused.status, 401, JSON.stringify(refused.body));
+  assert.equal(refused.body.failed, true);
+  assert.equal(refused.body.hops.length, 2);
+});
+
+test('a stale flow id has no evidence even when all remaining runs are active', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const starts = [];
+  for (let i = 0; i < 24; i += 1) {
+    const started = await call('/api/flow/act1', { scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+    assert.equal(started.status, 200, JSON.stringify(started.body));
+    starts.push(started);
+  }
+  const before = ctx.pf.hops.length;
+  const stale = await call('/api/flow/act1', { flowId: starts[0].body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, 'flow_mismatch');
+  assert.equal(stale.body.runId, undefined, 'a stale local rejection never fabricates a late record');
+  assert.deepEqual(Object.keys(stale.body).sort(), ['error', 'message'], 'the newest parked run is not consumed by stale evidence');
+  assert.equal(ctx.pf.hops.length, before, 'flow validation happens before PF');
+  const latest = await call('/api/flow/act1', { flowId: starts.at(-1).body.flowId, username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(latest.status, 200, JSON.stringify(latest.body));
+  assert.equal(latest.body.runId.length, 32, 'a stale flow id must not consume the newest sign-in run');
+  assert.equal(latest.body.hops.length, 4);
+});
+
+test('the active-run bound refuses new work before PF and retains every delayed response', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  const call = async (path, body, cookie) => {
+    try { return await post(ctx.base, path, body, { Host: host, Cookie: cookie, signal: AbortSignal.timeout(250) }); }
+    catch (error) { return { deadline: true, error: error.name }; }
+  };
+  const session = await post(ctx.base, '/api/trace/last', { step: 'redeem' }, { Host: host });
+  const cookie = session.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+  ctx.pf.delayExchanges();
+  const pending = [];
+  const body = { subjectKind: 'id_token', subjectToken: 'synthetic-subject-token', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  for (let i = 0; i < 24; i += 1) {
+    pending.push(call('/api/flow/act2', body, cookie));
+    await new Promise((done) => setImmediate(done));
+  }
+  const deadline = Date.now() + 1_000;
+  while (ctx.pf.receivedExchanges() < 24 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(ctx.pf.receivedExchanges(), 24, 'PF has 24 active exchanges');
+  const before = ctx.pf.hops.length;
+  const excess = await post(ctx.base, '/api/flow/act2', body, { Host: host, Cookie: cookie, signal: AbortSignal.timeout(1_000) });
+  assert.equal(excess.status, 429, JSON.stringify(excess.body));
+  assert.equal(excess.body.error, 'active_run_limit');
+  assert.deepEqual(Object.keys(excess.body).sort(), ['error', 'message']);
+  assert.equal(ctx.pf.hops.length, before, 'a rejected excess action must not call PF');
+  ctx.pf.releaseExchanges();
+  const responses = await Promise.all(pending);
+  const ids = new Set();
+  for (const [i, response] of responses.entries()) {
+    assert.equal(response.status, 200, `${i}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.hops.length, 1);
+    assert.equal(response.body.failed, false);
+    assert.ok(response.body.record);
+    ids.add(response.body.runId);
+  }
+  assert.equal(ids.size, 24, 'every active request keeps its own run, including the oldest');
+});
+
+test('Reset invalidates a first in-flight Act 2 or Act 4 response and its session mutations', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  const exchangeBody = { subjectKind: 'id_token', subjectToken: 'synthetic-first-subject', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  ctx.pf.delayExchanges();
+  const firstAct2 = post(ctx.base, '/api/flow/act2', exchangeBody, { Host: host, signal: AbortSignal.timeout(5_000) });
+  for (let wait = 0; !ctx.pf.receivedExchanges() && wait < 2000; wait += 1) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(ctx.pf.receivedExchanges(), 1, 'delayed Act 2 reaches fake PF');
+  // The initial action has not committed its browser cookie; this Reset has no session cookie either.
+  const reset = await post(ctx.base, '/api/reset', {}, { Host: host });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  ctx.pf.releaseExchanges();
+  const staleAct2 = await firstAct2;
+  assert.equal(staleAct2.status, 409, JSON.stringify(staleAct2.body));
+  assert.equal(staleAct2.body.error, 'session_reset');
+  for (const key of ['runId', 'hops', 'record', 'idJag', 'trace']) assert.equal(staleAct2.body[key], undefined, `reset Act 2 publishes ${key}`);
+  const resetCookie = cookieOf(reset.headers);
+  assert.ok(resetCookie);
+  const noJag = await post(ctx.base, '/api/flow/act3/redeem', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret }, { Host: host, Cookie: resetCookie });
+  assert.equal(noJag.body.error, 'no_id_jag', 'a late exchange must not restore the ID-JAG after Reset');
+  const noSecret = await post(ctx.base, '/api/flow/act4/invalid_grant', { clientId: 'unregistered-reset-check' }, { Host: host, Cookie: resetCookie });
+  assert.equal(noSecret.body.error, 'missing_field', 'a late exchange must not restore stored client secrets');
+
+  ctx.pf.delayExchanges();
+  const firstAct4 = post(ctx.base, '/api/flow/act4/invalid_target', { subjectToken: 'synthetic-first-subject', clientId: AC.clientId, clientSecret: AC.clientSecret }, { Host: host, signal: AbortSignal.timeout(5_000) });
+  for (let wait = 0; ctx.pf.receivedExchanges() !== 1 && wait < 2000; wait += 1) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(ctx.pf.receivedExchanges(), 1, 'delayed Act 4 reaches fake PF');
+  const workspaceReset = await post(ctx.base, '/api/workspaces/default/reset', {}, { Host: host });
+  assert.equal(workspaceReset.status, 200, JSON.stringify(workspaceReset.body));
+  ctx.pf.releaseExchanges();
+  const staleAct4 = await firstAct4;
+  assert.equal(staleAct4.status, 409, JSON.stringify(staleAct4.body));
+  assert.equal(staleAct4.body.error, 'session_reset');
+  assert.deepEqual(Object.keys(staleAct4.body).sort(), ['error', 'message'], 'Reset publishes no stale refusal evidence');
+});
+
+test('the standard issued_token response is masked in Act 2 trace and evidence, including opaque tokens', async (t) => {
+  const ctx = await start();
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  await act1Flow(call, { scope: 'openid' });
+  const exchanged = await call('/api/flow/act2', { subjectKind: 'id_token', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(exchanged.status, 200, JSON.stringify(exchanged.body));
+  assert.ok(exchanged.body.runId);
+  assert.equal(exchanged.body.idJag.kind, 'JWT');
+  const rawIssued = exchanged.body.trace[0].response.body.issued_token;
+  assert.equal(typeof rawIssued, 'object');
+  assert.equal(rawIssued.kind, 'JWT');
+  assert.equal(rawIssued.masked.endsWith('...esig'), true);
+  assert.deepEqual(exchanged.body.hops[0].response.body.issued_token, rawIssued);
+  assert.equal(JSON.stringify(exchanged.body).includes(ctx.pf.lastIssuedToken()), false, 'raw JWT issued token leaked into the response');
+  await ctx.close();
+  const opaqueCtx = await start({ opaqueIdJag: true });
+  t.after(() => opaqueCtx.close());
+  const opaqueHost = new URL(opaqueCtx.base).host;
+  let opaqueCookie = '';
+  const opaqueCall = async (path, body) => {
+    const r = await post(opaqueCtx.base, path, body, { Host: opaqueHost, ...(opaqueCookie ? { Cookie: opaqueCookie } : {}) });
+    opaqueCookie = r.headers.get('set-cookie')?.split(';')[0] || opaqueCookie;
+    return r;
+  };
+  const second = await opaqueCall('/api/flow/act2', { subjectKind: 'id_token', subjectToken: 'synthetic-subject-token', resource: RESOURCE_URI, scope: 'bank.read', clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.idJag.kind, 'opaque');
+  const opaque = opaqueCtx.pf.lastIssuedToken();
+  assert.equal(JSON.stringify(second.body).includes(opaque), false, 'opaque issued token leaked into the response');
+});
+
 test('act4 refusal cases surface PingFederate errors', async (t) => {
   const ctx = await start();
   t.after(() => ctx.close());
@@ -198,6 +690,7 @@ test('act4 refusal cases surface PingFederate errors', async (t) => {
   const grant = await call('/api/flow/act4/invalid_grant', { clientId: RESOURCE.clientId, clientSecret: RESOURCE.clientSecret });
   assert.equal(grant.status, 200);
   assert.equal(grant.body.pfError, 'invalid_grant');
+  assert.equal(grant.body.refused, true);
 
   // access_denied: scope outside the client's allowlist -> the GRANT is refused
   const denied = await call('/api/flow/act4/access_denied', { clientId: AC.clientId, clientSecret: AC.clientSecret });
@@ -206,6 +699,26 @@ test('act4 refusal cases surface PingFederate errors', async (t) => {
 
   // unknown case -> 404
   assert.equal((await call('/api/flow/act4/nope', {})).status, 404);
+});
+
+test('a PF success for an Act 4 probe is not called a refusal', async (t) => {
+  const ctx = await start({ permitInvalidTarget: true });
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  assert.equal((await act1Flow(call, { scope: 'openid' })).status, 200);
+  const accepted = await call('/api/flow/act4/invalid_target', { clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.pfStatus, 200);
+  assert.equal(accepted.body.pfError, null);
+  assert.equal(accepted.body.refused, false);
+  assert.equal(accepted.body.hops[0].response.status, 200);
+  assert.equal(accepted.body.hops[0].verdict, 'ok');
 });
 
 test('client secrets never appear in any trace, response or error body (redaction)', async (t) => {

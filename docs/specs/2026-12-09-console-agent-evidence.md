@@ -1,6 +1,6 @@
 # Console → Agent + Evidence spec
 
-**Status:** agreed scope, implementation pending — **Owner:** curtismu7 (Tier 2, tester conversion)
+**Status:** conversion and review remediations complete, including first-action Reset invalidation with failing-first coverage; final exact-diff execution-backed independent re-review pending — **Owner:** curtismu7 (Tier 2, tester conversion)
 
 ## Goal
 Open ID-JAG Runner on the shared Console and make **Show details** reveal the shared Agent + Evidence views without losing the conversation, manual controls, session, or working real-PingFederate flow. This lab has no LLM: Chat is a protocol-command surface, not a simulated assistant.

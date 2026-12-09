@@ -2,22 +2,22 @@
   "schema": "diagram-studio/1",
   "id": "idjagrunner-flow",
   "title": "ID-JAG Runner: the lab's flow, step by step",
-  "lede": "One PingFederate plays two authorization servers; the MCP server is the resource.",
+  "lede": "One configured PingFederate supplies the IdP/enterprise-issuer and resource-AS protocol roles. This lab makes no MCP/tool call.",
   "groups": {
     "app": {
       "label": "This lab (the app you are driving)",
       "color": "blue"
     },
     "as1": {
-      "label": "Authorization server 1 · PingFederate as IdP + enterprise issuer",
+      "label": "PingFederate · IdP + enterprise issuer",
       "color": "green"
     },
     "as2": {
-      "label": "Authorization server 2 · PingFederate as resource AS",
+      "label": "PingFederate · resource AS",
       "color": "amber"
     },
     "mcp": {
-      "label": "Resource · MCP server",
+      "label": "Recorded inspection (not a resource call)",
       "color": "grey"
     }
   },
@@ -28,7 +28,7 @@
       "label": "ID-JAG Runner (this app)",
       "sub": [
         "stands in for the client app",
-        "holds every token in this tab only"
+        "keeps issued tokens in the server-side session"
       ],
       "x": 0,
       "y": 220
@@ -36,12 +36,11 @@
     {
       "id": "as1",
       "group": "as1",
-      "label": "Authorization server 1 · PingFederate",
+      "label": "PingFederate · IdP + enterprise issuer",
       "sub": [
-        "IdP role: signs the user in (demouser)",
-        "issues access, refresh and ID tokens",
-        "enterprise issuer: mints the ID-JAG",
-        "policy: idjagpolicy"
+        "drives interactive sign-in through pi.flow",
+        "authorization code + PKCE, then refresh",
+        "mints an ID-JAG through RFC 8693"
       ],
       "x": 520,
       "y": 0
@@ -49,11 +48,11 @@
     {
       "id": "as2",
       "group": "as2",
-      "label": "Authorization server 2 · PingFederate",
+      "label": "PingFederate · resource AS",
       "sub": [
-        "resource AS role: redeems the ID-JAG",
-        "jwt-bearer grant · client idjag-ras-client",
-        "issues the MCP access token"
+        "redeems the ID-JAG with jwt-bearer",
+        "resource client: idjag-ras-client",
+        "returns an ordinary access token"
       ],
       "x": 520,
       "y": 440
@@ -61,11 +60,11 @@
     {
       "id": "mcp",
       "group": "mcp",
-      "label": "MCP server",
+      "label": "Introspection endpoint",
       "sub": [
-        "the resource that holds the data",
-        "accepts the access token from AS 2",
-        "introspection stands in for it here"
+        "observes the access token's metadata",
+        "RFC 7662 request by the introspection client",
+        "no MCP server, resource request or tool call"
       ],
       "x": 1040,
       "y": 440
@@ -75,62 +74,48 @@
     {
       "source": "app",
       "target": "as1",
-      "label": "1-2. password grant · refresh grant"
+      "label": "1. pi.flow → code + PKCE → refresh"
     },
     {
       "source": "app",
       "target": "as1",
-      "label": "3. token exchange → ID-JAG"
+      "label": "2. RFC 8693 token exchange"
     },
     {
       "source": "app",
       "target": "as2",
-      "label": "4. jwt-bearer: the ID-JAG"
+      "label": "3. jwt-bearer: the ID-JAG"
     },
     {
       "source": "as2",
-      "target": "app",
-      "label": "5. access token"
-    },
-    {
-      "source": "app",
       "target": "mcp",
-      "label": "6. call with the access token"
+      "label": "4. introspect the access token"
     }
   ],
   "steps": [
     {
-      "title": "Sign in at authorization server 1 (PingFederate as IdP)",
-      "what": "The app sends demouser's password grant to PingFederate's token endpoint. AS 1 validates the credentials and issues the access token, refresh token and — on the refresh grant — the ID token.",
-      "why": "Everything downstream starts from tokens AS 1 issued.",
-      "edges": [
-        0
-      ]
+      "title": "Sign in with pi.flow, authorization code + PKCE and refresh",
+      "what": "The user enters credentials only in the pi.flow dialog. The lab drives PF's authorize and flows APIs, redeems the authorization code with its in-memory PKCE verifier, then uses the refresh grant to obtain the ID token. This is not a resource-owner password grant.",
+      "why": "Everything downstream starts from tokens issued after the interactive sign-in.",
+      "edges": [0]
     },
     {
-      "title": "Authorization server 1 mints the ID-JAG",
-      "what": "The app exchanges its ID token (or refresh or access token) at the same PingFederate, now in its enterprise-issuer role. It validates the subject token, applies the idjagpolicy checks, and signs an ID-JAG — a short-lived grant naming the user, this app, and the target resource server.",
-      "why": "The ID-JAG is a signed pass from AS 1: no second login, and the IdP stays in control of who may reach what.",
-      "edges": [
-        1
-      ]
+      "title": "The enterprise issuer mints the ID-JAG",
+      "what": "The app exchanges an available ID, refresh or access token through RFC 8693. PF returns an ID-JAG — a short-lived authorization grant naming the subject, client and target resource ― not an access token for an MCP call.",
+      "why": "The signed ID-JAG can then be redeemed only by the configured resource client.",
+      "edges": [1]
     },
     {
-      "title": "Authorization server 2 redeems the ID-JAG",
-      "what": "The app hands the ID-JAG to the second authorization server — the resource AS role — as a jwt-bearer assertion. AS 2 downloads AS 1's JWKS, checks the signature, issuer, audience and expiry, and issues its own access token for the MCP resource.",
-      "why": "No password, no consent screen: trust flows from the signature, and AS 2 issues a token for its own resource.",
-      "edges": [
-        2,
-        3
-      ]
+      "title": "The resource AS redeems the ID-JAG",
+      "what": "The app presents the ID-JAG as a jwt-bearer assertion in the resource-AS client role. PF validates it and returns an ordinary access token. The browser receives only the lab's masked token view and decoded claims.",
+      "why": "This proves the second OAuth grant without making a downstream resource request.",
+      "edges": [2]
     },
     {
-      "title": "The MCP server would receive the call",
-      "what": "The app would call the MCP server with the access token AS 2 issued. In this lab introspection stands in for the API: it shows exactly what the MCP server would learn from the token (active, sub, scope, client_id).",
-      "why": "The MCP server trusts only tokens AS 2 issued — the same token type a real gateway or API would enforce.",
-      "edges": [
-        4
-      ]
+      "title": "Introspect the returned access token",
+      "what": "The introspection client asks PF's RFC 7662 endpoint for the access token's metadata, including active, sub, scope and client_id. The lab does not send that token to an MCP server, execute a tool, or claim a resource-server permit decision.",
+      "why": "The recorded introspection reply is protocol evidence, not a substitute for a resource access decision or product log.",
+      "edges": [3]
     }
   ]
 }
