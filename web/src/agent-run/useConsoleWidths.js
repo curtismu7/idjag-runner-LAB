@@ -3,6 +3,10 @@ import { useMediaQuery } from "./FlowControls";
 
 export const consoleWidthsKey = (labId) => `agentRun.console-widths:${labId}`;
 const MIN_CHAT = 240;
+// The unsaved row is 2 : 3 : 2 (Chat : Agent activity : Token chain, owner reference 2026-12-10). Chat starts no
+// narrower than this so its type box, Step and Send stay usable; a visitor can still drag it down to MIN_CHAT.
+const DEFAULT_SHARE = 60;
+const DEFAULT_CHAT = "minmax(300px, 0.8fr)";
 const MIN_EVIDENCE = 220;
 const PROMPT_WIDTH = 260;
 const SEPARATORS = 36;
@@ -14,10 +18,10 @@ function readWidths(key) {
     const chat = Number.isFinite(raw?.chat) && raw.chat >= MIN_CHAT ? raw.chat : null;
     // Migrate a valid two-column choice from the earlier independent resizers; otherwise use A2A's equal split.
     const legacyShare = Number.isFinite(raw?.trace) && raw.trace >= MIN_EVIDENCE && Number.isFinite(raw?.tokens) && raw.tokens >= MIN_EVIDENCE
-      ? Math.round((raw.trace / (raw.trace + raw.tokens)) * 100) : 50;
+      ? Math.round((raw.trace / (raw.trace + raw.tokens)) * 100) : DEFAULT_SHARE;
     const share = Number.isFinite(raw?.share) && raw.share >= 25 && raw.share <= 75 ? raw.share : legacyShare;
     return { chat, share };
-  } catch { return { chat: null, share: 50 }; }
+  } catch { return { chat: null, share: DEFAULT_SHARE }; }
 }
 
 function bounds(total, share) {
@@ -88,7 +92,7 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
       if (next == null) return;
       event.preventDefault(); split(next);
     },
-    onDoubleClick: () => { if (!narrow && !traceCollapsed && !tokensCollapsed) split(50); },
+    onDoubleClick: () => { if (!narrow && !traceCollapsed && !tokensCollapsed) split(DEFAULT_SHARE); },
     onPointerDown: (event) => {
       if (narrow || event.button !== 0 || event.ctrlKey || traceCollapsed || tokensCollapsed) return;
       event.preventDefault();
@@ -159,12 +163,12 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
     },
   };
   const handles = { chat: chatResize, evidence: splitter };
-  // Flexible evidence factors give Agent activity and Active Tokens equal default shares of the remaining width.
+  // Flexible factors: at the default share the evidence tracks are 1.2fr and 0.8fr against Chat's 0.8fr.
   // The fr unit is required: Chrome rejects a unitless minmax() maximum.
   const traceTrack = traceCollapsed ? "48px" : tokensCollapsed ? "minmax(220px, 1fr)" : `minmax(220px, ${share / 50}fr)`;
   const tokenTrack = tokensCollapsed ? "48px" : traceCollapsed ? "minmax(220px, 1fr)" : `minmax(220px, ${(100 - share) / 50}fr)`;
-  // An explicit or default Chat width is an exact track: both evidence panels keep the remaining space.
-  const chatTrack = `${chat ?? MIN_CHAT}px`;
+  // A width the visitor set is an exact track: both evidence panels keep the remaining space.
+  const chatTrack = chat == null ? DEFAULT_CHAT : `${chat}px`;
   const template = `260px 12px ${chatTrack} 12px ${traceTrack} 12px ${tokenTrack}`;
   return { grid, handles, template, wide };
 }
@@ -221,8 +225,9 @@ export function useEvidenceHeight(labId, panel, collapsed) {
 export function useDiagramHeight(labId) {
   const phone = useMediaQuery("(max-width: 1100px)");
   const key = `agentRun.console-diagram-height:${labId}`;
+  const initial = phone ? 200 : 240;
   const [height, setHeight] = useState(() => {
-    try { const value = Number(localStorage.getItem(key)); return value >= 160 && value <= 720 ? value : phone ? 200 : 240; } catch { return phone ? 200 : 240; }
+    try { const value = Number(localStorage.getItem(key)); return value >= 160 && value <= 720 ? value : initial; } catch { return initial; }
   });
   const stopDrag = useRef(() => {});
   useEffect(() => () => stopDrag.current(), []);
@@ -255,5 +260,7 @@ export function useDiagramHeight(labId) {
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
   };
-  return { height, onKeyDown, onPointerDown };
+  // Dragged past the default, the graph grows with the canvas, up to 2x.
+  const maxZoom = Math.min(2, Math.max(1, height / initial));
+  return { height, maxZoom, onKeyDown, onPointerDown };
 }

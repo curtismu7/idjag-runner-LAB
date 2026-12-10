@@ -311,7 +311,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     const isCurrent = () => sequence === fitSequence.current && key === routeKey.current && expectedPaths === routeCount.current;
     return (async () => {
       if (suppliedGraph) {
-        const fitted = await compactSuppliedGraph(flow, canvasRoot.current, { ...options, isCurrent });
+        const fitted = await compactSuppliedGraph(flow, canvasRoot.current, { ...options, isCurrent, shrink: !phone });
         if (!fitted && !reflow && phone && isCurrent()) setReflow(true);
         return fitted;
       }
@@ -586,7 +586,10 @@ export async function fitConsoleRoutes(flow, root, options = {}) {
   return false;
 }
 
-function suppliedViewport(flow, root) {
+// A canvas the visitor drags taller than its default may draw the graph larger; unset (and at the default) a fit stays at most 1:1.
+const zoomCap = (root) => Number(root.closest("[data-max-zoom]")?.dataset.maxZoom) || 1;
+
+function suppliedViewport(flow, root, shrink = false) {
   if (!root || !root.clientWidth || !root.clientHeight) return {};
   const rootRect = root.getBoundingClientRect();
   const { x, y, zoom } = flow.getViewport();
@@ -602,22 +605,27 @@ function suppliedViewport(flow, root) {
     return { x: (b.left - rootRect.left - x) / zoom, y: (b.top - rootRect.top - y) / zoom, width: b.width / zoom, height: b.height / zoom, actor: label.matches(".react-flow__node") };
   }).filter((b) => b.width && b.height);
   if (!boxes.length) return {};
-  const minX = Math.min(...boxes.map((box) => box.x));
-  const maxX = Math.max(...boxes.map((box) => box.x + box.width));
-  const minY = Math.min(...boxes.map((box) => box.y));
-  const maxY = Math.max(...boxes.map((box) => box.y + box.height));
+  // Arrows arc above and below the actors, so they count toward the graph's extent. Their bounding rectangles are not
+  // painted surfaces, so they take no part in the control-overlap tests below. getBBox is already graph geometry.
+  const routes = [...root.querySelectorAll(".react-flow__edge-path")].map(pathGeometry).filter((b) => b && (b.width || b.height));
   const width = root.clientWidth;
   const height = root.clientHeight - compass;
-  const scaleX = (width - compass * 2) / Math.max(1, maxX - minX);
   // A small overlay control is not a graph actor: preserve the actual actor font
   // instead of subtracting compass margins from every edge as well.
-  const scaleY = height / Math.max(1, maxY - minY);
   const actorFont = Math.min(...[...root.querySelectorAll(".react-flow__node .tp-node__name")].map((name) => Number.parseFloat(getComputedStyle(name).fontSize)).filter(Number.isFinite), 14);
   const readableZoom = 10 / actorFont;
   const fitFloor = Math.max(readableZoom, 0.85);
   // A repeating scaleX such as 5/6 can paint a 12px name at 9.999996px.
   // Quantise the fallback to 0.85 rather than accepting a sub-10px float.
-  let nextZoom = Math.max(fitFloor, Math.min(1, scaleX, scaleY));
+  const cap = zoomCap(root);
+  const fitExtent = (extent) => {
+  const minX = Math.min(...extent.map((box) => box.x));
+  const maxX = Math.max(...extent.map((box) => box.x + box.width));
+  const minY = Math.min(...extent.map((box) => box.y));
+  const maxY = Math.max(...extent.map((box) => box.y + box.height));
+  const scaleX = (width - compass * 2) / Math.max(1, maxX - minX);
+  const scaleY = height / Math.max(1, maxY - minY);
+  let nextZoom = Math.max(fitFloor, Math.min(cap, scaleX, scaleY));
   let xOffset = (width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom;
   let yOffset = (root.clientHeight - (maxY - minY) * nextZoom) / 2 - minY * nextZoom;
   const inside = (b) => !(b.x * nextZoom + xOffset < 0 || (b.x + b.width) * nextZoom + xOffset > width || b.y * nextZoom + yOffset < 0 || (b.y + b.height) * nextZoom + yOffset > root.clientHeight);
@@ -630,13 +638,13 @@ function suppliedViewport(flow, root) {
   // Prefer a full-size readable graph, allowing a bounded amount of route breathing room.
   // Only reduce the zoom when no available horizontal/vertical placement clears the controls.
   const xCandidate = (offset) => {
-    const minimum = -Math.min(...boxes.map((b) => b.x)) * nextZoom;
-    const maximum = width - Math.max(...boxes.map((b) => b.x + b.width)) * nextZoom;
+    const minimum = -minX * nextZoom;
+    const maximum = width - maxX * nextZoom;
     return [...new Set([offset, minimum, maximum, ...reservations.flatMap((b) => [b.right - minX * nextZoom, b.left - maxX * nextZoom, ...boxes.flatMap((box) => [b.right - (box.x + box.width) * nextZoom, b.left - box.x * nextZoom])])])].filter((x) => x >= minimum && x <= maximum);
   };
   const yCandidate = (offset) => {
-    const minimum = -Math.min(...boxes.map((b) => b.y)) * nextZoom;
-    const maximum = root.clientHeight - Math.max(...boxes.map((b) => b.y + b.height)) * nextZoom;
+    const minimum = -minY * nextZoom;
+    const maximum = root.clientHeight - maxY * nextZoom;
     return [...new Set([offset, minimum, maximum, ...reservations.flatMap((b) => [b.bottom - minY * nextZoom, b.top - maxY * nextZoom, ...boxes.flatMap((box) => [b.bottom - (box.y + box.height) * nextZoom, b.top - box.y * nextZoom])])])].filter((y) => y >= minimum && y <= maximum);
   };
   const clear = (xChoices, yChoices) => {
@@ -672,15 +680,27 @@ function suppliedViewport(flow, root) {
       if (zoom === minimum) break;
     }
   }
+  return viewport;
+  };
+  // A canvas too short for the arcs at a readable size keeps the actors and captions fitted, as before.
+  let viewport = fitExtent([...boxes, ...routes]) || (routes.length ? fitExtent(boxes) : null);
+  if (!viewport && shrink) {
+    // Too short for a readable fit: show the whole graph small rather than keep an old (possibly 2x, panned) view.
+    const all = [...boxes, ...routes];
+    const x = Math.min(...all.map((b) => b.x)), y = Math.min(...all.map((b) => b.y));
+    const rect = { x, y, width: Math.max(...all.map((b) => b.x + b.width)) - x, height: Math.max(...all.map((b) => b.y + b.height)) - y };
+    return { viewport: getViewportForBounds(rect, width, root.clientHeight, CONSOLE_FIT_ZOOM, 1, 0.05), fits: false };
+  }
   if (!viewport) return {};
   return Number.isFinite(viewport.x) && Number.isFinite(viewport.y) ? { viewport, fits: true } : {};
 }
 
 export async function compactSuppliedGraph(flow, root, options = {}) {
   if (options.isCurrent && !options.isCurrent()) return false;
-  const { viewport } = suppliedViewport(flow, root);
+  const { viewport, fits } = suppliedViewport(flow, root, options.shrink);
   if (!viewport) return false;
   await flow.setViewport(viewport, { duration: options.duration ?? 0 });
+  if (!fits) return false;
   const current = !options.isCurrent || options.isCurrent();
   if (root && current) root.dataset.fit = "true";
   return current;
@@ -719,8 +739,9 @@ function routeViewport(flow, root, svgBoxes, options) {
   } : null;
   // React Flow reads a bare number as a RATIO and a pixel inset as "<n>px".
   const pxInsets = insets && Object.fromEntries(Object.entries(insets).map(([side, v]) => [side, `${v}px`]));
-  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, 1, pxInsets || padding);
-  const nextZoom = Math.min(1, Math.max(minZoom, proposed.zoom));
+  const cap = zoomCap(root);
+  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, cap, pxInsets || padding);
+  const nextZoom = Math.min(cap, Math.max(minZoom, proposed.zoom));
   const viewport = { zoom: nextZoom, x: proposed.x, y: proposed.y };
   // Center the complete route and caption bounds even if the preferred minimum clamps the zoom.
   const fitted = getViewportForBounds(rect, root.clientWidth, root.clientHeight, nextZoom, nextZoom, pxInsets || padding);

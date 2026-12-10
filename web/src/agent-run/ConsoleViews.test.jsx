@@ -263,13 +263,13 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     expect(consoleCss).not.toMatch(/\.console-view \.agentcol \{ position: static/);
   });
 
-  test("the unsaved Console gives Chat a narrow column and divides the remaining width between both evidence panels", () => {
+  test("the unsaved Console splits the working row 2 : 3 : 2 between Chat, Agent activity and Token chain", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1400 : 0; });
     fixture();
     expect(document.querySelector(".console-grid").style.gridTemplateColumns)
-      .toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+      .toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
     expect(screen.getByRole("separator", { name: "Resize Chat and Agent activity" })).toHaveAttribute("aria-valuenow", "240");
-    expect(screen.getByRole("separator", { name: "Resize Agent activity and Token chain" })).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByRole("separator", { name: "Resize Agent activity and Token chain" })).toHaveAttribute("aria-valuenow", "60");
   });
 
   test("the reserved fourth track is a gap and seven tracks fit the grid's inner content box", () => {
@@ -281,19 +281,19 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1400 : 0; });
     fixture();
     const grid = document.querySelector(".console-grid");
-    expect(grid.style.gridTemplateColumns).toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+    expect(grid.style.gridTemplateColumns).toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
     expect(grid.querySelectorAll(":scope > section")).toHaveLength(4);
     expect(grid.querySelectorAll(":scope > .console-resize")).toHaveLength(2);
     expect(document.querySelector(".console-resize-spacer")).toBeNull();
   });
 
-  test("the page width goes to Agent activity and Active Tokens instead of an oversized default Chat", () => {
+  test("a wide page keeps Agent activity the widest of the three working columns", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
     expect(css.match(/\.console-view \{[\s\S]*?max-width: ([^;]+);/)?.[1]).toBe("none");
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return this.classList.contains("console-grid") ? 2100 : 0; } });
     fixture();
     expect(document.querySelector(".console-grid").style.gridTemplateColumns)
-      .toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+      .toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
   });
 
   test("Chat-only agent overrides never follow its shared host into Details, the phone sheet or outer Story", async () => {
@@ -1029,11 +1029,11 @@ describe("Console flow, details and adjustable working widths", () => {
     fixture();
     const grid = document.querySelector(".console-grid");
     expect(grid).toHaveAttribute("data-seven-tracks");
-    expect(grid.style.gridTemplateColumns).toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+    expect(grid.style.gridTemplateColumns).toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
     // The original symptom must exist before and after an identical size notification.
     act(() => { notify([]); });
     expect(grid).toHaveAttribute("data-seven-tracks");
-    expect(grid.style.gridTemplateColumns).toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+    expect(grid.style.gridTemplateColumns).toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
   });
 
   test("a direct resize through compact and stacked layouts keeps only row resizing active", async () => {
@@ -1074,7 +1074,7 @@ describe("Console flow, details and adjustable working widths", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1068 : 0; });
     fixture();
     expect(document.querySelector(".console-grid")).toHaveAttribute("data-seven-tracks");
-    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
     expect(screen.getByRole("separator", { name: "Resize Chat and Agent activity" })).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("separator", { name: "Resize Agent activity and Token chain" })).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("region", { name: "Chat" })).toBeInTheDocument();
@@ -1166,22 +1166,22 @@ describe("Console flow, details and adjustable working widths", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1400 : 0; });
     const f = fixture();
     // Seven tracks remain, but A2A's pattern has one control between the two evidence panels.
-    await waitFor(() => expect(document.querySelector(".console-grid").style.gridTemplateColumns).toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)"));
+    await waitFor(() => expect(document.querySelector(".console-grid").style.gridTemplateColumns).toBe("260px 12px minmax(300px, 0.8fr) 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)"));
     const chat = screen.getByRole("separator", { name: "Resize Chat and Agent activity" });
     const evidence = screen.getByRole("separator", { name: "Resize Agent activity and Token chain" });
     expect(screen.getAllByRole("separator").filter((e) => e.classList.contains("console-resize"))).toHaveLength(2);
     expect(document.querySelector(".console-prompts + .console-resize + .console-chat + .console-trace")).not.toBeNull();
     expect(document.querySelector(".console-trace + .console-evidence-splitter + .console-tokens")).not.toBeNull();
     fireEvent.keyDown(evidence, { key: "ArrowRight" });
-    expect(JSON.parse(localStorage.getItem("agentRun.console-widths:/console-test/")).share).toBe(55);
-    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toContain("minmax(220px, 1.1fr) 12px minmax(220px, 0.9fr)");
-    expect(evidence).toHaveAttribute("aria-valuetext", "55% Agent activity, 45% Token chain");
+    expect(JSON.parse(localStorage.getItem("agentRun.console-widths:/console-test/")).share).toBe(65);
+    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toContain("minmax(220px, 1.3fr) 12px minmax(220px, 0.7fr)");
+    expect(evidence).toHaveAttribute("aria-valuetext", "65% Agent activity, 35% Token chain");
     fireEvent.keyDown(evidence, { key: "Home" });
     expect(evidence).toHaveAttribute("aria-valuenow", evidence.getAttribute("aria-valuemin"));
     fireEvent.keyDown(evidence, { key: "End" });
     expect(evidence).toHaveAttribute("aria-valuenow", evidence.getAttribute("aria-valuemax"));
     fireEvent.doubleClick(evidence);
-    expect(evidence).toHaveAttribute("aria-valuenow", "50");
+    expect(evidence).toHaveAttribute("aria-valuenow", "60");
     expect(f.onAsk).not.toHaveBeenCalled();
     fireEvent.keyDown(chat, { key: "End" });
     expect(Number(chat.getAttribute("aria-valuenow")) + 260 + 220 + 220 + 36).toBeLessThanOrEqual(1400);
@@ -1193,14 +1193,14 @@ describe("Console flow, details and adjustable working widths", () => {
     const splitter = screen.getByRole("separator", { name: "Resize Chat and Agent activity" });
     fireEvent.keyDown(splitter, { key: "Home" });
     expect(document.querySelector(".console-grid").style.gridTemplateColumns)
-      .toBe("260px 12px 240px 12px minmax(220px, 1fr) 12px minmax(220px, 1fr)");
+      .toBe("260px 12px 240px 12px minmax(220px, 1.2fr) 12px minmax(220px, 0.8fr)");
     expect(JSON.parse(localStorage.getItem("agentRun.console-widths:/console-test/")).chat).toBe(240);
     fireEvent.keyDown(splitter, { key: "ArrowRight", shiftKey: true });
     expect(splitter).toHaveAttribute("aria-valuenow", "336");
     expect(document.querySelector(".console-grid").style.gridTemplateColumns).toContain("260px 12px 336px 12px");
     expect(localStorage.getItem("agentRun.console-widths:/console-test/")).toContain('"chat":336');
     fireEvent.doubleClick(splitter);
-    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toContain("240px");
+    expect(document.querySelector(".console-grid").style.gridTemplateColumns).toContain("minmax(300px, 0.8fr)");
   });
 
   test("like A2A, the evidence separator follows its pointer and trades space between both panels", () => {
@@ -1226,7 +1226,7 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(splitter).toHaveAttribute("aria-valuenow", "51.54");
     expect(JSON.parse(localStorage.getItem("agentRun.console-widths:/console-test/")).share).toBe(51.54);
     fireEvent.doubleClick(splitter);
-    expect(splitter).toHaveAttribute("aria-valuenow", "50");
+    expect(splitter).toHaveAttribute("aria-valuenow", "60");
     expect(f.onAsk).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -1657,6 +1657,49 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(await compactSuppliedGraph({ getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) }, root)).toBe(false);
     expect(root.dataset.fit).not.toBe("true");
     root.remove();
+  });
+
+  const suppliedCanvas = (height) => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 1700 }, clientHeight: { value: height } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    for (const x of [0, 600]) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x, top: 0, width: 150, height: 60 }); root.append(node);
+    }
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+    route.getBBox = () => ({ x: 70, y: -90, width: 600, height: 90 }); root.append(route);
+    return root;
+  };
+  const suppliedFit = async (root) => {
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) };
+    expect(await compactSuppliedGraph(flow, root)).toBe(true);
+    return flow.setViewport.mock.calls[0][0];
+  };
+
+  test("a supplied graph's arcs above the actors are fitted inside the canvas", async () => {
+    const viewport = await suppliedFit(suppliedCanvas(200));
+    expect(-90 * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+    expect(60 * viewport.zoom + viewport.y).toBeLessThanOrEqual(200);
+  });
+
+  test("a canvas dragged taller draws the supplied graph larger; without that it stays at 1:1", async () => {
+    expect((await suppliedFit(suppliedCanvas(540))).zoom).toBe(1);
+    const tall = suppliedCanvas(540);
+    tall.dataset.maxZoom = "2";
+    const viewport = await suppliedFit(tall);
+    expect(viewport.zoom).toBe(2);
+    expect(-90 * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+    expect(60 * viewport.zoom + viewport.y).toBeLessThanOrEqual(540);
+  });
+
+  test("a canvas too short for a readable fit still shrinks the graph into view", async () => {
+    const root = suppliedCanvas(40);
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) };
+    expect(await compactSuppliedGraph(flow, root, { shrink: true })).toBe(false); // shown, but not claimed as a readable fit
+    const viewport = flow.setViewport.mock.calls[0][0];
+    expect(-90 * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+    expect(60 * viewport.zoom + viewport.y).toBeLessThanOrEqual(40);
   });
 
   test("a superseded supplied-graph fit cannot report success after its viewport write", async () => {
