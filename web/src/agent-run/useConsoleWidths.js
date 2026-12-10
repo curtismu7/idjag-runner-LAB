@@ -176,26 +176,29 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
 // A wide window that is short (a laptop): the Console trims its unsized evidence and working row so the prompt box and Send stay on the
 // first screen (owner 2026-12-09). Saved sizes and the agreed 240/200px diagram defaults still win.
 export const useShortScreen = () => useMediaQuery("(min-width: 1101px) and (max-height: 900px)");
-export function useEvidenceHeight(labId, panel, collapsed) {
+export function useEvidenceHeight(labId, panel, collapsed, fill = 0) {
   const key = `agentRun.console-height:${labId}:${panel}`;
   const stacked = useMediaQuery("(max-width: 1100px)");
   const short = useShortScreen();
-  const initialHeight = stacked ? 600 : short ? 300 : 420;
-  const [height, setHeight] = useState(() => {
-    try { const value = Number(localStorage.getItem(key)); return value >= 200 && value <= 900 ? value : initialHeight; } catch { return initialHeight; }
+  // Owner 2026-12-09: on a taller window the unsized panels reach the bottom of the page; a saved height wins.
+  const initialHeight = stacked ? 600 : Math.min(900, Math.max(short ? 300 : 420, fill));
+  const [saved, setSaved] = useState(() => {
+    try { const value = Number(localStorage.getItem(key)); return value >= 200 && value <= 900 ? value : null; } catch { return null; }
   });
+  const height = saved ?? initialHeight;
   const stopDrag = useRef(() => {});
   useEffect(() => () => stopDrag.current(), []);
   const resize = useCallback((next) => {
     const value = Math.max(200, Math.min(900, Math.round(next)));
-    setHeight(value);
+    setSaved(value);
     try { localStorage.setItem(key, String(value)); } catch { /* page only */ }
   }, [key]);
+  const reset = () => { setSaved(null); try { localStorage.removeItem(key); } catch { /* page only */ } };
   const handle = {
     className: "console-height-resize", role: "separator", tabIndex: collapsed ? -1 : 0,
     "aria-label": `Resize ${panel} height`, "aria-orientation": "horizontal", "aria-disabled": collapsed ? "true" : undefined,
     "aria-valuemin": 200, "aria-valuemax": 900, "aria-valuenow": height, "aria-valuetext": `${height} pixel ${panel} height`,
-    title: `Drag or use arrow keys to resize ${panel}`, onDoubleClick: () => { if (!collapsed) resize(initialHeight); },
+    title: `Drag or use arrow keys to resize ${panel}`, onDoubleClick: () => { if (!collapsed) reset(); },
     onKeyDown: (event) => {
       if (collapsed) return;
       const next = event.key === "ArrowUp" ? height - (event.shiftKey ? 80 : 40)
@@ -263,4 +266,23 @@ export function useDiagramHeight(labId) {
   // Dragged past the default, the graph grows with the canvas, up to 2x.
   const maxZoom = Math.min(2, Math.max(1, height / initial));
   return { height, maxZoom, onKeyDown, onPointerDown };
+}
+
+// The room between the top of the Console grid and the bottom of the page (44px: the padding below the grid).
+export function useFillHeight(gridRef, active) {
+  const [fill, setFill] = useState(0);
+  useLayoutEffect(() => {
+    if (!active) { setFill(0); return undefined; }
+    const measure = () => {
+      const element = gridRef.current;
+      if (!element || !element.getBoundingClientRect().width) return; // not laid out yet
+      setFill(Math.max(0, Math.floor(window.innerHeight - (element.getBoundingClientRect().top + window.scrollY) - 44)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(document.body);
+    return () => { window.removeEventListener("resize", measure); observer?.disconnect(); };
+  }, [active, gridRef]);
+  return fill;
 }

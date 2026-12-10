@@ -315,7 +315,8 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
         if (!fitted && !reflow && phone && isCurrent()) setReflow(true);
         return fitted;
       }
-      await flow.fitView({ padding: 0.12, duration: 0, maxZoom: 1, minZoom: CONSOLE_FIT_ZOOM });
+      // A later fit (actors joined the run) animates from where the viewport is; only the first fit is instant.
+      if (!(options.duration > 0)) await flow.fitView({ padding: 0.12, duration: 0, maxZoom: 1, minZoom: CONSOLE_FIT_ZOOM });
       const fitted = await fitConsoleRoutes(flow, canvasRoot.current, { minZoom: CONSOLE_FIT_ZOOM, ...options, expectedPaths, isCurrent });
       if (canvasRoot.current && isCurrent()) canvasRoot.current.dataset.fit = String(fitted);
       return fitted;
@@ -760,6 +761,7 @@ function routeViewport(flow, root, svgBoxes, options) {
 export function ConsoleRouteFit({ graphKey, fit, remeasure, nodeIds }) {
   const initialized = useNodesInitialized();
   const fitted = useRef("");
+  const hasFitted = useRef(false); // owner 2026-12-09 "the diagram is jumping": a refit after the first one glides instead of snapping
   useEffect(() => { fitted.current = ""; }, [initialized, graphKey]);
   useEffect(() => {
     if (!initialized || fitted.current === graphKey) return undefined;
@@ -772,8 +774,9 @@ export function ConsoleRouteFit({ graphKey, fit, remeasure, nodeIds }) {
       await nextFrame();
       await nextFrame();
       if (!live) return;
-      const ok = await fit({ padding: 0.12, duration: 0, maxZoom: 1 });
-      if (live && ok) fitted.current = graphKey;
+      const still = !hasFitted.current || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches !== false;
+      const ok = await fit({ padding: 0.12, duration: still ? 0 : 300, maxZoom: 1 });
+      if (live && ok) { fitted.current = graphKey; hasFitted.current = true; }
     };
     run();
     return () => { live = false; };

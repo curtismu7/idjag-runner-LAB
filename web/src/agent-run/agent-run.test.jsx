@@ -1414,6 +1414,9 @@ describe("amendment 1: the evidence column is never blank before the first run",
 });
 
 describe("amendment 2: What to type is a drop-down (the prompt picker)", () => {
+  // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (chatControls tests the typing).
+  beforeEach(() => { vi.stubGlobal("matchMedia", (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} })); });
+  afterEach(() => vi.unstubAllGlobals());
   const mk = (over = {}) => {
     const run = vi.fn(), away = vi.fn();
     const picker = { heading: "What to type · Banking", label: "Pick a prompt to run", groups: [

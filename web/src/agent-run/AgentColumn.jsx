@@ -133,6 +133,11 @@ function DefaultTurn({ t, newest = false, showSteps = true, thinking = false, co
 const busyOf = (composer, turns) => Boolean((composer && composer.running) || turns.some((t) => t && t.working));
 
 const PICK_SEND_MS = 600; // long enough to see the picked words in the input before they go
+// Owner 2026-12-10: a pick is typed into the box the way a person would, a few characters at a time (about 1.2s whatever the length),
+// then held for PICK_SEND_MS and sent. Reduced motion (or no matchMedia) fills at once.
+const TYPE_TICK_MS = 25;
+const TYPE_TICKS = 48;
+const typesPicks = () => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === false;
 
 function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason = "", evidenceHold = null, preset = null }) {
   const hintId = useId();
@@ -146,6 +151,8 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
   const [picked, setPicked] = useState(null); // a picked prompt waiting in the input to be sent
   const shown = composer.value !== undefined ? composer.value : own;
   const previousPreset = useRef(null);
+  const typing = useRef(null);
+  const stopTyping = () => { clearTimeout(typing.current); typing.current = null; };
   useEffect(() => {
     // Releasing Console's pending request also cancels its already filled pick. The picked
     // timer must not restart as an ordinary picker fill when the preset context disappears.
@@ -154,6 +161,7 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
       setPicked(null);
       previousPreset.current.cancel?.();
     }
+    if (previousPreset.current && !preset) stopTyping();
     previousPreset.current = preset;
   }, [preset]);
   useEffect(() => {
@@ -174,13 +182,29 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
   useEffect(() => {
     if (!composer.pickerRef) return undefined;
     composer.pickerRef.current = {
-      fill(value, keepDraft = false) { fillOnly.current = keepDraft; setPos(null); draft.current = value; setText(value); setPicked(value); },
-      cancel() { pickerCancel.current?.(); setPos(null); setPicked(null); },
-      clear() { pickerCancel.current?.(); setPos(null); setPicked(null); setText(""); },
+      fill(value, keepDraft = false) {
+        stopTyping(); pickerCancel.current?.(); fillOnly.current = keepDraft; setPos(null); draft.current = value;
+        if (keepDraft || !typesPicks()) { setText(value); setPicked(value); return; }
+        setPicked(null);
+        const step = Math.max(1, Math.ceil(value.length / TYPE_TICKS));
+        let typed = 0;
+        const tick = () => {
+          typed = Math.min(value.length, typed + step);
+          setText(value.slice(0, typed));
+          if (typed < value.length) typing.current = setTimeout(tick, TYPE_TICK_MS);
+          else { typing.current = null; setPicked(value); }
+        };
+        typing.current = setTimeout(tick, TYPE_TICK_MS);
+      },
+      cancel() { stopTyping(); pickerCancel.current?.(); setPos(null); setPicked(null); },
+      clear() { stopTyping(); pickerCancel.current?.(); setPos(null); setPicked(null); setText(""); },
     };
     return undefined;
   });
   useEffect(() => () => { if (composer.pickerRef) composer.pickerRef.current = null; }, [composer.pickerRef]);
+  useEffect(() => stopTyping, []);
+  // A run that starts, or an approval that opens, while a pick is still typing calls it off.
+  useEffect(() => { if (busy && typing.current) { stopTyping(); preset?.cancel?.(); } }, [busy]);
   const own_ = useRef(null);
   const input = inputRef || own_;
   const inputId = composer.inputId || "composer-input"; // two agent columns on one page pass different ids
@@ -205,6 +229,7 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
   const why = busyOf(composer, turns) ? "The agent is working. Wait for its answer." : evidenceHold || blockedReason || (beatOpen ? "Respond to the approval request first." : busy ? "The agent is working. Wait for its answer." : empty ? "Type a message to send." : "");
   const history = historyOf(composer, turns);
   const submit = (e) => {
+    if (typing.current) { e.preventDefault(); return; } // a half-typed pick is never sent
     e.preventDefault();
     if (blocked) return;
     setPos(null);
@@ -240,8 +265,8 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
       <form ref={form} className={`composer${composer.multiLine ? " composer--multiline" : ""}`} data-preset-pending={preset ? "" : undefined} onSubmit={submit}>
         <label className="sr-only" htmlFor={inputId}>Message the agent</label>
         {composer.multiLine ? <textarea id={inputId} ref={input} value={text} maxLength={composer.maxLength} rows={3} data-testid="composer-input"
-          onChange={(e) => { setPos(null); setText(e.target.value); }} onKeyDown={keys} placeholder={composer.placeholder} /> : <input id={inputId} ref={input} type="text" value={text} maxLength={composer.maxLength} autoComplete="off" data-testid="composer-input"
-          onChange={(e) => { setPos(null); setText(e.target.value); }} onKeyDown={keys} placeholder={composer.placeholder} />}
+          onChange={(e) => { if (typing.current) { stopTyping(); preset?.cancel?.(); } setPos(null); setText(e.target.value); }} onKeyDown={keys} placeholder={composer.placeholder} /> : <input id={inputId} ref={input} type="text" value={text} maxLength={composer.maxLength} autoComplete="off" data-testid="composer-input"
+          onChange={(e) => { if (typing.current) { stopTyping(); preset?.cancel?.(); } setPos(null); setText(e.target.value); }} onKeyDown={keys} placeholder={composer.placeholder} />}
         {composer.step && <button type="button" className="composer__step" aria-disabled={composer.step.disabled ? "true" : undefined} title={composer.step.title} onClick={(event) => { if (!composer.step.disabled) composer.step.onStep(event); }} data-testid="composer-step">Step</button>}
         <button type="submit" className="primary" aria-disabled={blocked ? "true" : undefined} aria-describedby={blocked ? hintId : undefined} data-testid="composer-send">
           {busyOf(composer, turns) ? "Running…" : beatOpen ? "Approval required" : "Send"}

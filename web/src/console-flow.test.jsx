@@ -9,7 +9,11 @@ const success = (body) => ({ ok: true, json: () => Promise.resolve(body) });
 const failure = (body) => ({ ok: false, status: 409, json: () => Promise.resolve(body) });
 const token = { masked: 'abc...xyz', length: 10, kind: 'JWT', claims: { sub: 'test-user' } };
 
-beforeEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+beforeEach(() => {
+  cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals();
+  // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (the kit tests the typing).
+  vi.stubGlobal('matchMedia', (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} }));
+});
 
 describe('Console protocol commands', () => {
   it('starts with real, empty evidence and retained destinations do not fabricate an agent', () => {
