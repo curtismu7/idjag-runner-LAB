@@ -45,8 +45,9 @@ describe('App shell', () => {
   it('keeps the protocol agent and its sign-in dialog mounted across every destination', async () => {
     render(<App />);
     fireEvent.click(screen.getByTestId('mode-modal-ok'));
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with pi.flow', exact: true }));
-    expect(screen.getByTestId('signin-dialog')).toHaveAttribute('open');
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 1 · Sign in' } });
+    fireEvent.click(screen.getByTestId('console-prompt-act1'));
+    await vi.waitFor(() => expect(screen.getByTestId('signin-dialog')).toHaveAttribute('open'));
     const opener = screen.getByTestId('open-signin');
     for (const label of ['Trace', 'JWKS / Inspector', 'Diagram', 'Setup guide', 'About', 'Talk track', 'Flow']) {
       fireEvent.click(screen.getByRole('link', { name: label }));

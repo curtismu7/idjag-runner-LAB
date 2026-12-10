@@ -186,6 +186,10 @@ The earlier static-only review `ses_da4a92db4ffehzRMMEPZd5vQ3W` could not execut
 gate and was therefore not treated as acceptance. The reviewed conversion was committed
 as `fd6cc81`; PR/CI/merge follow, with no deployment.
 
+## Canonical Console re-vendor
+
+The follow-up `fix/console-visible-presets` branch vendors `shared/agent-run` byte-for-byte from AI-DEMO-Standalone merge `0efbfe4f796ae76851f1b2ff834bdab485e97185` (PR #1254, including the supplied-phone fitting and reveal-gating fixes). The copied 63-entry pin is verified for every file in this branch; no local canonical-kit patch is allowed. The lab-owned diagram has five anonymous supplied edges and no invented MCP/tool call. This follow-up has not been deployed and does not change the running lab.
+
 ## Remaining operator checks
 
 The browser walks used only the isolated `127.0.0.1:4781` fake-PF fixture and

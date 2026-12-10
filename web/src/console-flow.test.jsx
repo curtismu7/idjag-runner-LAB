@@ -55,6 +55,56 @@ describe('Console protocol commands', () => {
     expect(screen.getByTestId('tokens-empty')).toBeTruthy();
   });
 
+  it('a protocol preset visibly fills the real composer, then dispatches exactly one action after 600 ms', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn().mockReturnValue(new Promise(() => {}));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<FlowTab />);
+      fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
+      const preset = screen.getByTestId('console-prompt-invalid_grant');
+      act(() => { preset.click(); preset.click(); });
+      expect(screen.getByTestId('composer-input')).toHaveValue('Resource AS: forged assertion');
+      expect(screen.getByTestId('composer-input')).toHaveFocus();
+      expect(preset).toHaveAttribute('aria-disabled', 'true');
+      await act(() => { vi.advanceTimersByTime(599); });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await act(() => vi.waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('')));
+      await act(() => { vi.advanceTimersByTime(700); });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['editing', 'Reset', 'Show details', 'unmount'])('%s cancels a preset before its automatic protocol submission', async (action) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const page = render(<FlowTab />);
+      fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 2 · Exchange' } });
+      fireEvent.click(screen.getByTestId('console-prompt-act2'));
+      expect(screen.getByTestId('composer-input')).toHaveValue('Exchange for an ID-JAG');
+      if (action === 'editing') fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'An edited protocol draft' } });
+      else if (action === 'Reset') act(() => { window.dispatchEvent(new CustomEvent('lab:top-menu-reset')); });
+      else if (action === 'Show details') fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+      else page.unmount();
+      await act(() => { vi.advanceTimersByTime(900); });
+      expect(screen.queryAllByTestId('turn')).toHaveLength(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+      if (action === 'editing' || action === 'Show details') {
+        if (action === 'Show details') {
+          fireEvent.click(screen.getByRole('button', { name: 'Console view' }));
+          await act(() => { vi.advanceTimersByTime(900); });
+          expect(fetchMock).not.toHaveBeenCalled();
+        }
+        expect(screen.getByTestId('composer-input')).toHaveValue(action === 'editing' ? 'An edited protocol draft' : 'Exchange for an ID-JAG');
+      }
+      if (action === 'Reset') expect(screen.getByTestId('composer-input')).toHaveValue('');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('a preset and repeated Send dispatch exactly one existing action', async () => {
     let resolve;
     const pending = new Promise((done) => { resolve = done; });
@@ -63,6 +113,8 @@ describe('Console protocol commands', () => {
     render(<FlowTab />);
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
     fireEvent.click(screen.getByTestId('console-prompt-invalid_grant'));
+    expect(screen.getByTestId('composer-input')).toHaveValue('Resource AS: forged assertion');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(screen.getByTestId('composer-input')).toHaveValue('');
     expect(screen.getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
@@ -92,7 +144,7 @@ describe('Console protocol commands', () => {
     const { unmount } = render(<FlowTab />);
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
     fireEvent.click(screen.getByTestId('console-prompt-invalid_grant'));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     act(() => { window.dispatchEvent(new CustomEvent('lab:top-menu-reset')); });
     expect(screen.queryByTestId('turns')).toBeNull();
     expect(screen.getByTestId('tokens-empty')).toBeTruthy();
@@ -105,7 +157,7 @@ describe('Console protocol commands', () => {
     const unmountPending = new Promise((resolve) => { resolveUnmount = resolve; });
     fetchMock.mockReturnValueOnce(unmountPending);
     fireEvent.click(screen.getByTestId('console-prompt-invalid_grant'));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     unmount();
     await act(async () => { resolveUnmount(success({ runId: 'stale-after-unmount', expected: true, refused: true, pfStatus: 400, pfError: 'invalid_grant', hops: [{ n: 1, title: 'stale', verdict: 'deny' }], record: { runId: 'stale-after-unmount' } })); await unmountPending; });
     expect(document.body).not.toHaveTextContent('stale-after-unmount');
@@ -221,6 +273,7 @@ describe('action lifecycle and truthful outcomes', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     fireEvent.click(screen.getByTestId('console-prompt-act1'));
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeTruthy();
     expect(screen.getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await vi.waitFor(() => expect(screen.getByTestId('console-prompt-act1')).not.toHaveAttribute('aria-disabled', 'true'));
@@ -256,7 +309,6 @@ describe('Console sign-in evidence', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     fireEvent.click(screen.getByTestId('console-prompt-act1'));
-    expect(screen.getByTestId('console-prompt-act1')).toHaveAttribute('aria-disabled', 'true');
     const dialog = await screen.findByRole('dialog', { name: 'Sign in to PingFederate' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to credentials' }));
     fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'test-only-password' } });
@@ -268,7 +320,7 @@ describe('Console sign-in evidence', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ flowId: 'flow-one', password: 'test-only-password' });
     expect(document.body).not.toHaveTextContent('test-only-password');
     expect(screen.getAllByTestId('turn')).toHaveLength(1);
-    expect(screen.queryByRole('dialog', { name: 'Sign in to PingFederate' })).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sign in to PingFederate' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
     fireEvent.click(screen.getByTestId('toggle-run-record'));
     expect(screen.getAllByTestId('run-observability')).toHaveLength(1);

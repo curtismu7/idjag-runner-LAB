@@ -88,8 +88,13 @@
     },
     {
       "source": "as2",
-      "target": "mcp",
-      "label": "4. introspect the access token"
+      "target": "app",
+      "label": "4. access token from the resource AS"
+    },
+    {
+      "source": "as2",
+      "target": "app",
+      "label": "5. introspection metadata from the resource AS"
     }
   ],
   "steps": [
@@ -115,7 +120,7 @@
       "title": "Introspect the returned access token",
       "what": "The introspection client asks PF's RFC 7662 endpoint for the access token's metadata, including active, sub, scope and client_id. The lab does not send that token to an MCP server, execute a tool, or claim a resource-server permit decision.",
       "why": "The recorded introspection reply is protocol evidence, not a substitute for a resource access decision or product log.",
-      "edges": [3]
+      "edges": [3, 4]
     }
   ]
 }
