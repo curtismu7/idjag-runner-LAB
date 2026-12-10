@@ -9,7 +9,7 @@ import FullScreen from "./FullScreen";
 import ViewSwitch from "./ViewSwitch";
 import { runProgress } from "./ConsoleFlow";
 import TopologyView from "./TopologyView";
-import useConsoleWidths, { useDiagramHeight, useEvidenceHeight, useShortScreen } from "./useConsoleWidths";
+import useConsoleWidths, { useDiagramHeight, useEvidenceHeight, useFillHeight, useShortScreen } from "./useConsoleWidths";
 import { useMediaQuery } from "./FlowControls";
 import TokensView, { RawToken } from "./TokensView";
 import { tokensOf } from "./tokenChain";
@@ -132,12 +132,13 @@ function Console({ prompts = [], busy = false, presetPending = false, onPreset, 
   };
   const [traceCollapsed, setTraceCollapsed] = useState(false);
   const [tokensCollapsed, setTokensCollapsed] = useState(false);
-  const traceHeight = useEvidenceHeight(labId, "Agent activity", traceCollapsed);
-  const tokensHeight = useEvidenceHeight(labId, "Active Tokens", tokensCollapsed);
+  const sizing = useConsoleWidths(labId, { traceCollapsed, tokensCollapsed });
+  const fill = useFillHeight(sizing.grid, sizing.wide && !traceCollapsed && !tokensCollapsed);
+  const traceHeight = useEvidenceHeight(labId, "Agent activity", traceCollapsed, fill);
+  const tokensHeight = useEvidenceHeight(labId, "Active Tokens", tokensCollapsed, fill);
   const rowHeight = Math.max(traceCollapsed ? 44 : traceHeight.height, tokensCollapsed ? 44 : tokensHeight.height);
   // Prompt and Send stay above the first-viewport fold; longer transcripts scroll locally.
   // Saved/larger evidence still takes its requested height.
-  const sizing = useConsoleWidths(labId, { traceCollapsed, tokensCollapsed });
   // The upstream Chat floor is bounded by the retained evidence panels.
   const short = useShortScreen();
   const workspaceHeight = Math.max(rowHeight, agent ? (sizing.wide ? (short ? 300 : 340) : 200) : 44);

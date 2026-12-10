@@ -20,6 +20,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   setJsonView('form'); // the Form | JSON choice is shared module state: tests that read pane text say which view they mean
+  // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (the kit tests the typing).
+  vi.stubGlobal('matchMedia', (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} }));
 });
 
 describe('App shell', () => {
