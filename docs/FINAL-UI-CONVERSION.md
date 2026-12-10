@@ -190,6 +190,24 @@ as `fd6cc81`; PR/CI/merge follow, with no deployment.
 
 The follow-up `fix/console-visible-presets` branch vendors `shared/agent-run` byte-for-byte from AI-DEMO-Standalone merge `0efbfe4f796ae76851f1b2ff834bdab485e97185` (PR #1254, including the supplied-phone fitting and reveal-gating fixes). The copied 63-entry pin is verified for every file in this branch; no local canonical-kit patch is allowed. The lab-owned diagram has five anonymous supplied edges and no invented MCP/tool call. This follow-up has not been deployed and does not change the running lab.
 
+## Console sizing re-vendor
+
+2026-12-10: the follow-up `fix/console-agent-activity-resize` branch re-vendors the
+complete `shared/agent-run` directory byte-for-byte from canonical AI-DEMO-Standalone
+merged PR #1262 `d2cb72c7a82ce51e255827f5e482645ef9782c7f`. All 65 resulting kit
+files directory-compare byte-identical with that merge; no local kit patch exists. Unsaved desktop Chat is 240px beside the unchanged 260px prompt
+rail; Agent activity and Active Tokens initially divide the remaining width evenly.
+Both existing pointer/keyboard separators, valid saved widths, clamping, collapsed
+panels and the stacked-phone layout remain. The canonical phone-fit follow-up arrives
+in the same complete kit. No Runner-owned protocol, evidence or graph code changed.
+
+Acceptance: canonical sizing tests failed against the previous kit **7/149**, then the
+complete re-vendored Runner passed **55 server tests + 1,214 web tests / 1 skip across
+49 files** and a 556-module production build. Doctor, approved-waiver conformance,
+canonical stylesheet, attribution, history/tree forbidden-string, Gitleaks and npm
+audit checks passed with no findings. Browser checks use only the isolated fake-PF
+fixture described below; no successful live Acts 2–4 are claimed.
+
 ## Remaining operator checks
 
 The browser walks used only the isolated `127.0.0.1:4781` fake-PF fixture and
