@@ -18,7 +18,7 @@ import { labPrefKey, readPref, writePref } from './evidence/lanes';
 const ACT1_DEFAULTS = { username: 'demouser', password: '', clientId: 'idjag-ac-client', scope: 'openid chat.read chat.history' };
 const ACT2_DEFAULTS = { resource: 'https://api.resource.example.com/', scope: 'chat.read chat.history' };
 // Demo client credentials from the SE guide. The full values are never written to storage.
-const DEMO_CLIENTS = {
+export const DEMO_CLIENTS = {
   'idjag-ac-client': 'idjagAcSecret1234',
   'idjag-ras-client': 'rasSecret1234',
   'idjag-introspect': 'introSecret1234',

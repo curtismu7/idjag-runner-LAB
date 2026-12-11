@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import React from 'react';
-import FlowTab, { commandFor } from './FlowTab.jsx';
+import FlowTab, { commandFor, DEMO_CLIENTS } from './FlowTab.jsx';
 import ShellBar from './top-menu/ShellBar.jsx';
 
 const success = (body) => ({ ok: true, json: () => Promise.resolve(body) });
@@ -190,13 +190,13 @@ describe('Console protocol commands', () => {
     }
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(9));
     const requests = Object.fromEntries(fetchMock.mock.calls.filter(([path]) => path !== '/api/flow/act1').map(([path, options]) => [path, JSON.parse(options.body)]));
-    expect(requests['/api/flow/act2']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
-    expect(requests['/api/flow/act3/redeem']).toMatchObject({ clientId: 'idjag-ras-client', clientSecret: 'rasSecret1234' });
-    expect(requests['/api/flow/act3/introspect']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: 'introSecret1234' });
-    expect(requests['/api/flow/act4/unauthorized_client']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: 'introSecret1234' });
-    expect(requests['/api/flow/act4/invalid_target']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
-    expect(requests['/api/flow/act4/invalid_grant']).toMatchObject({ resourceClientId: 'idjag-ras-client', clientSecret: 'rasSecret1234' });
-    expect(requests['/api/flow/act4/access_denied']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
+    expect(requests['/api/flow/act2']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: DEMO_CLIENTS['idjag-ac-client'] });
+    expect(requests['/api/flow/act3/redeem']).toMatchObject({ clientId: 'idjag-ras-client', clientSecret: DEMO_CLIENTS['idjag-ras-client'] });
+    expect(requests['/api/flow/act3/introspect']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: DEMO_CLIENTS['idjag-introspect'] });
+    expect(requests['/api/flow/act4/unauthorized_client']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: DEMO_CLIENTS['idjag-introspect'] });
+    expect(requests['/api/flow/act4/invalid_target']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: DEMO_CLIENTS['idjag-ac-client'] });
+    expect(requests['/api/flow/act4/invalid_grant']).toMatchObject({ resourceClientId: 'idjag-ras-client', clientSecret: DEMO_CLIENTS['idjag-ras-client'] });
+    expect(requests['/api/flow/act4/access_denied']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: DEMO_CLIENTS['idjag-ac-client'] });
   }, 20000);
 
   it('a late response cannot republish after reset or unmount', async () => {
