@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 
-export default function SignInDialog({ open, step, busy, error, children, onSubmit, onCancel }) {
+export default function SignInDialog({ open, step, busy, error, children, onSubmit, onCancel, mode = 'real' }) {
+  const isMock = mode === 'mock';
   const dialogRef = useRef(null);
   const openerRef = useRef(null);
   const titleId = step === 'credentials' ? 'signin-credentials-title' : 'signin-settings-title';
@@ -44,12 +45,12 @@ export default function SignInDialog({ open, step, busy, error, children, onSubm
       onClose={() => { openerRef.current?.focus(); }}
     >
       <form onSubmit={onSubmit}>
-        <h2 id={titleId}>Sign in to PingFederate</h2>
-        <p className="card-sub">Native <code>pi.flow</code> sign-in with authorization code and PKCE. No redirect or embedded login page.</p>
+        <h2 id={titleId}>Sign in to {isMock ? 'the synthetic peer' : 'PingFederate'}</h2>
+        <p className="card-sub">Native <code>pi.flow</code> sign-in with authorization code and PKCE. {isMock ? 'Fully simulated; no outbound call.' : 'No redirect or embedded login page.'}</p>
         <p className="secret-note" data-testid="piflow-open">
           {step === 'credentials'
-            ? 'Your pi.flow is open. Submit your credentials once to PingFederate; the password is never stored or shown.'
-            : 'Start the flow, then enter your credentials here. Secrets go only to your configured PingFederate.'}
+            ? `Your ${isMock ? 'simulated' : ''} pi.flow is open. Submit ${isMock ? 'mock-user / mock-password' : 'your credentials'} once to ${isMock ? 'the in-process synthetic peer' : 'PingFederate'}; the password is never stored or shown.`
+            : `Start the flow, then enter ${isMock ? 'the displayed mock credentials' : 'your credentials'} here. ${isMock ? 'No secret or outbound system is involved.' : 'Secrets go only to your configured PingFederate.'}`}
         </p>
         <fieldset disabled={busy}>
           {children}

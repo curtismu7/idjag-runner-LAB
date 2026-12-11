@@ -22,11 +22,11 @@ import { installPageScroll } from "./pageScroll.js";
  *   T13 Menu       the phone sheet: every tool the bar hides, in the same order, then the View body
  *
  * Props:
- *   mode         { value: 'mock'|'real', onChange(v), realAvailable, realHint, realHintAlways? }; omit for mock-only labs
+ *   mode         { value: 'mock'|'real', onChange(v), available?, busy?, realAvailable, realHint, realHintAlways? }; omit for mock-only labs
  *   demoStory    { value: 'demo'|'story', onChange(v), disabledReason? }; wire with shared/story's useStoryView(prefix)
  *   present      { active, onToggle }
  *   talkTrack    { active, onToggle }
- *   onReset      fn
+ *   onReset      fn; return exactly false to cancel the shared Start over event (a cancelled confirmation); undefined preserves it
  *   extra        { node, sheet } (or a bare node, drawn in the row only)
  *   help         { href?, onClick?, label?, title? }; with href the item opens it in a new tab, else it calls onClick (default #readme)
  *   version      string, e.g. "v1.4.2"; the Help menu's "What's new in v1.4.2"
@@ -187,7 +187,7 @@ export default function TopMenu({
   const sheetId = `top-menu-sheet-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   // Desktop and phone both run the lab Reset and the agent's Start-over bridge exactly once.
   const reset = () => {
-    onReset();
+    if (onReset?.() === false) return;
     try { window.dispatchEvent(new CustomEvent("lab:top-menu-reset")); } catch { /* a headless test DOM may not dispatch */ }
   };
   const onVersionClick = onVersion || (() => setNotesOpen(true));
@@ -262,7 +262,7 @@ export default function TopMenu({
   }, []);
   // Re-measure when what is drawn changes (not on every render: each pass forces layouts). The observer also watches the
   // tools and the nav, whose widths follow their content, so a Text size change applied after this render still refits.
-  const drawn = [mode?.value, mode?.realAvailable, demoStory?.value, present?.active, Boolean(talkTrack), Boolean(onReset), Boolean(extra),
+  const drawn = [mode?.value, mode?.available, mode?.realAvailable, demoStory?.value, present?.active, Boolean(talkTrack), Boolean(onReset), Boolean(extra),
     Boolean(help || version || postman), showSignIn && signedIn ? signedIn.subject || "-" : "", returnTo?.label, shelfUrl, (nav?.items || []).length].join("|");
   useLayoutEffect(() => { fit(); }, [fit, drawn]);
   useEffect(() => {
@@ -283,6 +283,8 @@ export default function TopMenu({
   }, [fit]);
 
   const closeSheet = (fn) => () => { setSheetOpen(false); fn?.(); };
+  // Criterion 25: Top Menu Reset also starts over the agent chat. A lab's exact false is its cancelled
+  // confirmation, not a second reset: preserve the conversation and any pending approval on both surfaces.
   const helpAction = help && (help.onClick || (() => { window.location.hash = "#readme"; }));
   const hasHelpMenu = Boolean(help || version || (postman?.repo && postman?.slug));
   const verticalOpts = (vertical?.options || []).map((o) => (typeof o === "object" ? o : { id: o, label: o }));
@@ -323,16 +325,17 @@ export default function TopMenu({
       <span className="top-menu__row">
         {mode && (
           <span className="seg" role="group" aria-label="Mode" data-testid="mode-seg" data-cat="T1">
-            <button type="button" aria-pressed={mode.value === "mock"} data-testid="mode-mock" onClick={() => mode.value !== "mock" && mode.onChange("mock")}>Mock</button>
+            <button type="button" disabled={mode.available === false} title={mode.available === false ? mode.realHint : undefined} aria-pressed={mode.value === "mock"} data-testid="mode-mock" onClick={() => !mode.busy && mode.value !== "mock" && mode.onChange("mock")}>Mock</button>
             <button
               type="button"
+              disabled={mode.available === false}
               aria-pressed={mode.value === "real"}
-              aria-disabled={mode.realAvailable === false}
+              aria-disabled={mode.available !== false && mode.realAvailable === false ? true : undefined}
               data-testid="mode-real"
-              title={mode.realAvailable === false ? (mode.realHint || "Real is not configured. Mock keeps working.") : (mode.realHintAlways ? (mode.realHint || undefined) : undefined)}
+              title={mode.available === false || mode.realAvailable === false ? (mode.realHint || "Real is not configured. Mock keeps working.") : (mode.realHintAlways ? (mode.realHint || undefined) : undefined)}
               onClick={() => { if (mode.realAvailable !== false && mode.value !== "real") mode.onChange("real"); }}
             >
-              Real{mode.realAvailable === false && <Icon d={ICONS.lock} />}
+              Real{mode.available !== false && mode.realAvailable === false && <Icon d={ICONS.lock} />}
             </button>
           </span>
         )}
@@ -449,15 +452,16 @@ export default function TopMenu({
             <div className="pop__row">
               <span className="section-label" id="sheet-mode">Mode</span>
               <div className="seg" role="group" aria-labelledby="sheet-mode" data-testid="sheet-mode-seg">
-                <button type="button" aria-pressed={mode.value === "mock"} data-testid="sheet-mode-mock" onClick={() => mode.value !== "mock" && mode.onChange("mock")}>Mock</button>
+                <button type="button" disabled={mode.available === false} title={mode.available === false ? mode.realHint : undefined} aria-pressed={mode.value === "mock"} data-testid="sheet-mode-mock" onClick={() => !mode.busy && mode.value !== "mock" && mode.onChange("mock")}>Mock</button>
                 <button
                   type="button"
+                  disabled={mode.available === false}
                   aria-pressed={mode.value === "real"}
-                  aria-disabled={mode.realAvailable === false}
+                  aria-disabled={mode.available !== false && mode.realAvailable === false ? true : undefined}
                   data-testid="sheet-mode-real"
-                  title={mode.realAvailable === false ? (mode.realHint || "Real is not configured. Mock keeps working.") : (mode.realHintAlways ? (mode.realHint || undefined) : undefined)}
+                  title={mode.available === false || mode.realAvailable === false ? (mode.realHint || "Real is not configured. Mock keeps working.") : (mode.realHintAlways ? (mode.realHint || undefined) : undefined)}
                   onClick={() => { if (mode.realAvailable !== false && mode.value !== "real") mode.onChange("real"); }}
-                >Real{mode.realAvailable === false && <Icon d={ICONS.lock} />}</button>
+                >Real{mode.available !== false && mode.realAvailable === false && <Icon d={ICONS.lock} />}</button>
               </div>
             </div>
           )}

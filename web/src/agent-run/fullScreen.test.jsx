@@ -311,19 +311,19 @@ describe("agent fold and in-page full screen", () => {
       const position = () => screen.getByTestId("tp-node-agent").closest('[class*="react-flow__node"]').style.transform;
       act(() => flowDrag.current([{ id: "agent", type: "position", dragging: true, position: { x: 321, y: 87 } }]));
       act(() => flowDrag.current([{ id: "agent", type: "position", dragging: false, position: { x: 321, y: 87 } }]));
-      expect(position()).toContain("translate(321px,87px)");
+      expect(position()).toMatch(/^translate\(321px,\s*87px\)$/);
       rerender(<EvidenceColumn hops={hops} shown={hops} started selected={2} defaultView="topology" runKey="replay" onSelect={onSelect} />);
-      expect(position()).toContain("translate(321px,87px)");
+      expect(position()).toMatch(/^translate\(321px,\s*87px\)$/);
       const observer = observers.find((candidate) => candidate.target === screen.getByTestId("topology-canvas"));
       observer.callback([{ target: observer.target, contentRect: { width: 1200, height: 700 } }]);
-      expect(position()).toContain("translate(321px,87px)");
+      expect(position()).toMatch(/^translate\(321px,\s*87px\)$/);
       const next = [...hops, { n: 4, from: "gateway", to: "api", title: "A new actor", verdict: "ok" }];
       rerender(<EvidenceColumn hops={next} shown={next} started selected={4} defaultView="topology" onSelect={onSelect} />);
-      expect(position()).not.toContain("translate(321px,87px)");
+      expect(position()).not.toMatch(/^translate\(321px,\s*87px\)$/);
       expect(screen.getByTestId("tp-node-api")).toBeTruthy();
       act(() => flowDrag.current([{ id: "agent", type: "position", dragging: false, position: { x: 407, y: 101 } }]));
       rerender(<EvidenceColumn hops={next} shown={next} started selected={4} defaultView="topology" runKey="next-run" onSelect={onSelect} />);
-      expect(position()).not.toContain("translate(407px,101px)");
+      expect(position()).not.toMatch(/^translate\(407px,\s*101px\)$/);
       expect(screen.getByTestId("tp-node-api")).toBeTruthy();
     } finally { vi.unstubAllGlobals(); }
   });

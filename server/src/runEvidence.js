@@ -22,14 +22,14 @@ const REFUSAL_SPEC = {
   why: 'This deliberately invalid request asks PingFederate to refuse it. The redacted response is the evidence of what PF returned.',
   failure: 'Treating an expected OAuth error as a successful grant. No token or downstream tool call follows the refusal.',
 };
-export function hopsFromTrace(trace = []) {
+export function hopsFromTrace(trace = [], source = 'real') {
   return trace.filter(Boolean).map((step, i) => {
     const id = String(step?.id || '');
     const status = step?.response?.status;
     const refusal = Number(status) >= 400 && Number(status) < 500;
     const kind = KIND[id] || (id.startsWith('act4-') ? 'verdict' : 'sign-in');
     const out = enrichHop({ n: i + 1, kind, from: 'bff', to: 'idp', verdict: refusal ? 'deny' : status >= 500 ? 'error' : 'ok',
-      source: 'real', label: step?.title || id || `Recorded call ${i + 1}`, request: step?.request || {}, response: step?.response || {},
+      source, label: step?.title || id || `Recorded call ${i + 1}`, request: step?.request || {}, response: step?.response || {},
       note: step?.note || (id === 'act3-introspect' ? 'Introspection only: no MCP tool call was made.' : null) }, catalog);
     // pfClient.trace already redacted this header. Keep that exact shape; the shared kit's Basic marker is safe too,
     // but changing it breaks this lab's existing no-credential response contract.
@@ -45,13 +45,13 @@ export function hopsFromTrace(trace = []) {
   });
 }
 const layerFor = (step) => String(step?.id || '').startsWith('act1') ? 'person' : step?.id === 'act3-introspect' ? 'resource' : 'agent';
-function responseRow(step, at) {
+function responseRow(step, at, simulated = false) {
   const status = step?.response?.status;
   const body = step?.response?.body;
   const refused = Number(status) >= 400 && Number(status) < 500;
   const code = typeof body?.error === 'string' ? ` ${body.error.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 60)}` : '';
-  return { at, product: 'pingfederate', outcome: refused ? 'refused' : 'info',
-    message: `PingFederate replied HTTP ${Number.isInteger(status) ? status : 'unknown'}${code}`, detail: { step: String(step?.id || '').slice(0, 64) } };
+  return { at, product: simulated ? 'lab mock' : 'pingfederate', outcome: refused ? 'refused' : 'info',
+    message: `${simulated ? 'Synthetic peer simulated' : 'PingFederate replied'} HTTP ${Number.isInteger(status) ? status : 'unknown'}${code}`, detail: { step: String(step?.id || '').slice(0, 64) } };
 }
 
 // Per-session, core-only observations. A handle binds a response to its own run, even if another action begins later.
@@ -70,9 +70,10 @@ export function createRunEvidence({ now = Date.now } = {}) {
     runs.delete(oldest);
     return true;
   }
-  function begin(workspace, name) {
+  function begin(workspace, name, source = 'real') {
     if (!makeRoom()) return null;
-    const run = { id: crypto.randomBytes(16).toString('hex'), name, workspace, startedAt: now(), trace: [], finished: false };
+    if (source !== 'mock' && source !== 'real') throw new Error('Run source must be mock or real');
+    const run = { id: crypto.randomBytes(16).toString('hex'), name, workspace, source, startedAt: now(), trace: [], finished: false };
     const handle = { workspace, name, runId: run.id };
     runs.set(handle, run);
     return handle;
@@ -87,10 +88,10 @@ export function createRunEvidence({ now = Date.now } = {}) {
     run.finished = true;
     run.trace = steps; run.failed = failed; run.endedAt = now();
     const layers = [...new Set(steps.map(layerFor))].map((layer) => ({ layer, products: [], reason: NO_PRODUCT_LOG,
-      responses: steps.filter((s) => layerFor(s) === layer).map((s) => responseRow(s, run.endedAt)) }));
-    run.record = await observability.collectRun({ runId: run.id, startedAt: run.startedAt, endedAt: run.endedAt, layers, source: 'real' });
+      ...(run.source === 'mock' ? { simulated: steps.filter((s) => layerFor(s) === layer).map((s) => responseRow(s, run.endedAt, true)) } : { responses: steps.filter((s) => layerFor(s) === layer).map((s) => responseRow(s, run.endedAt)) }) }));
+    run.record = await observability.collectRun({ runId: run.id, startedAt: run.startedAt, endedAt: run.endedAt, layers, source: run.source });
     console.log(`${new Date(run.endedAt).toISOString()} idjag-runner decision step=${String(run.name).replace(/[^A-Za-z0-9._:-]/g, '_')} actor=bff result=${failed ? 'stopped' : 'no-reply'} run=${run.id}`);
-    return { runId: run.id, hops: hopsFromTrace(steps), record: run.record, failed };
+    return { runId: run.id, hops: hopsFromTrace(steps, run.source), record: run.record, failed };
   }
   function discard(handle) { runs.delete(handle); }
   function clear() { runs.clear(); }

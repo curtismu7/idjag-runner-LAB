@@ -2,13 +2,13 @@
 export const HELP_SECTIONS = [
   {
     heading: "What this lab is",
-    body: "ID-JAG Runner drives the PingFederate ID-JAG demo (Identity Assertion JWT Authorization Grant, cross-app access) without Postman. Real PingFederate only — there is no mock mode here, and the lab refuses to start a flow until a PingFederate 13.1+ runtime is configured. Every response you see is the server's real answer: if PingFederate refuses, you see the refusal. Every call and token is real; only the Diagram tab (and the diagram in the Flow tab) is an illustration that animates a fixed drawing and calls nothing. Client secrets are typed per session and are write-only: never returned by any API, never logged, redacted in every trace."
+    body: "ID-JAG Runner drives the PingFederate ID-JAG demo (Identity Assertion JWT Authorization Grant, cross-app access) without Postman. The shared Mock / Real switch chooses the protocol peer. Real drives a configured PingFederate 13.1+ runtime: every response is its actual answer. Mock drives the same Acts against an in-process synthetic peer: its tokens, traces and run records are clearly simulated and it makes no outbound calls. The Diagram tab and Flow-tab drawing are illustrations in both modes. Real client secrets are typed per session and are write-only; Mock uses only the displayed synthetic credentials."
   },
   {
     heading: "Measured vs UNVERIFIED",
     body: [
-      "MEASURED: every token, verdict and refusal on the Flow and Trace tabs is the configured PingFederate's actual response, carried back with a redacted trace and a W3C traceparent.",
-      "UNVERIFIED: nothing. This lab makes no product claims of its own — it proves what a real PingFederate does, including refusing things. What it cannot prove is anything about your tenant: the result depends entirely on which runtime is configured and which idjag-* objects exist on it."
+      "MEASURED: in Real, every token, verdict and refusal on the Flow and Trace tabs is the configured PingFederate's actual response, carried back with a redacted trace and a W3C traceparent. In Mock, those views contain explicitly simulated responses instead.",
+      "UNVERIFIED: Mock makes no claim about what PingFederate would do. Real makes no claim about your tenant's configuration: results depend on which runtime is configured and which idjag-* objects exist on it."
     ]
   },
   {
@@ -21,8 +21,8 @@ export const HELP_SECTIONS = [
     ]
   },
   {
-    heading: "Real mode honesty (there is only one mode)",
-    body: "Unlike most labs in the family, this one ships no Mock/Real toggle: real PingFederate is the whole point (owner-approved exception). The default runtime is our own demo host with the idjag-* objects pre-created, and the runtime origin is editable to any PingFederate 13.1+ https origin. Before a first run, the idjag-* objects (OAuth clients, password-grant token policy, ID-JAG processor policy, resource-AS client) must exist on the target PingFederate — the built SE guide page (idjag-se-guide.html) and its Postman setup collection build them through the admin API."
+    heading: "Mock and Real honesty",
+    body: "Real starts as the default. Its runtime origin is editable to any PingFederate 13.1+ https origin; the idjag-* objects (OAuth clients, password-grant token policy, ID-JAG processor policy, resource-AS client) must exist there. The built SE guide and its Postman setup collection describe that setup. Mock is self-contained, uses mock-user / mock-password and synthetic mock-* clients, and never accepts real credentials as evidence. Switching mode clears this browser workspace's parked sign-in, tokens, traces and run records; separate workspaces remain isolated."
   },
   {
     heading: "Secrets and safety",

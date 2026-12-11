@@ -59,6 +59,23 @@ test('a real response carries response rows and not-logged layers, never product
   assert.equal((await evidence.finish(concurrent, [step('act3-redeem')])).runId, concurrent.runId);
 });
 
+test('a handle retains its admitted source and Reset invalidates it', async () => {
+  const evidence = createRunEvidence({ now: Date.now });
+  const mock = evidence.begin('one', 'act1', 'mock');
+  const real = evidence.begin('one', 'act1', 'real');
+  const mockResult = await evidence.finish(mock, [step('act1-piflow-credentials')]);
+  assert.equal(mockResult.record.source, 'mock');
+  assert.equal(mockResult.hops[0].source, 'mock');
+  assert.equal(mockResult.record.rows.find((row) => row.layer === 'person').origin, 'simulated');
+  const realResult = await evidence.finish(real, [step('act1-piflow-credentials')]);
+  assert.equal(realResult.record.source, 'real');
+  assert.equal(realResult.hops[0].source, 'real');
+  assert.equal(realResult.record.rows.find((row) => row.layer === 'person').origin, 'response');
+  const cleared = evidence.begin('one', 'act1', 'real');
+  evidence.clear();
+  assert.equal(await evidence.finish(cleared, [step('act1-piflow-credentials')]), null);
+});
+
 test('a stale expired unfinished handle is inert and creates no evidence', async () => {
   let at = Date.now();
   const evidence = createRunEvidence({ now: () => at });

@@ -17,10 +17,13 @@ describe("width limits", () => {
     expect(clampWidth(760, 1600)).toBe(760);
     expect(clampWidth(100, 1600)).toBe(MIN_W);
   });
-  test("the default is the shared clamp(340px, 30vw, 460px)", () => {
-    expect(defaultWidth(1600)).toBe(460);
-    expect(defaultWidth(1280)).toBe(384);
-    expect(defaultWidth(900)).toBe(340);
+  test("the unsized Details agent takes one third of the workspace, keeping a two-thirds Evidence area", () => {
+    expect(defaultWidth(1200)).toBe(400);
+    expect(defaultWidth(1500)).toBe(500);
+    expect(defaultWidth(1200) / 1200).toBeCloseTo(1 / 3);
+    expect((1500 - defaultWidth(1500)) / 1500).toBeCloseTo(2 / 3);
+    expect(defaultWidth(960)).toBe(320); // preserve the accessible minimum
+    expect(defaultWidth(3000)).toBe(760); // preserve readable line length on wide screens
   });
 });
 

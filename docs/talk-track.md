@@ -2,7 +2,7 @@
 
 ## Say this first
 
-Cross-app access is the answer to the question nobody likes: an AI agent or a backend service needs to call a partner's API, and the partner asks "who is asking, on whose behalf, and may it?" An ID-JAG — Identity Assertion JWT Authorization Grant — is PingFederate 13.1+'s way of answering with a signed, short-lived, single-purpose token instead of sharing a client secret. This lab runs that flow against a real PingFederate, no Postman, no mock.
+Cross-app access is the answer to the question nobody likes: an AI agent or a backend service needs to call a partner's API, and the partner asks "who is asking, on whose behalf, and may it?" An ID-JAG — Identity Assertion JWT Authorization Grant — is PingFederate 13.1+'s way of answering with a signed, short-lived, single-purpose token instead of sharing a client secret. This lab runs that flow against a real PingFederate in Real, or a clearly simulated in-process peer in Mock, with no Postman required.
 
 ## What this lab is
 

@@ -9,8 +9,9 @@ import { AgentSlot } from "./AgentSlot";
 import AgentColumn from "./AgentColumn";
 import AgentRunLayout from "./AgentRunLayout";
 import ShellBar from "../top-menu/ShellBar";
-import TopologyView, { compactConsoleLayout, compactRouteClear, compactSuppliedGraph, consoleLegend, consoleRoute, diagramCaption, fitConsoleRoutes, graphWithRunHops, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
+import TopologyView, { compactConsoleLayout, compactRouteClear, compactSuppliedGraph, compactSuppliedGraphViewport, consoleLegend, consoleRoute, diagramCaption, fitConsoleRoutes, graphWithRunHops, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
 import { tokensOf } from "./tokenChain";
+import { useDiagramHeight } from "./useConsoleWidths";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,7 @@ vi.mock("../diagram-kit/DiagramKit.jsx", () => ({
 }));
 vi.mock("../diagram-kit/diagramKit.js", async (importOriginal) => ({ ...await importOriginal(), DETOUR_SAG: 44, sidePoint: () => ({ x: 0, y: 0 }) }));
 vi.mock("./FlowView", () => ({ useContainerFit: () => ({ current: null }) }));
+const { useContainerFit } = await vi.importActual("./FlowView");
 vi.mock("./FlowControls", () => ({ useMediaQuery: (query) => query.includes("max-height") ? media.short : query.includes("600px") ? media.phone : query.includes("max-width") ? media.compact : media.reduced }));
 
 const b64 = (value) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -77,8 +79,9 @@ function fixture(overrides = {}) {
   return { ...props, onAsk, onFill, stepForward, onSelect, result: render(<ConsoleViews {...props} agent={steppedAgent} />) };
 }
 beforeEach(() => {
-  // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (chatControls tests the typing).
-  vi.stubGlobal("matchMedia", (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} }));
+  // The real useMediaQuery owns the 1100px stack; Topology keeps its own 600px phone check.
+  const matches = (query) => query.includes("reduced-motion") ? media.reduced : query.includes("max-width: 1100") ? media.compact : query.includes("max-height") ? media.short : query.includes("600px") ? media.phone : media.reduced;
+  vi.stubGlobal("matchMedia", (query) => ({ matches: matches(query), media: query, addEventListener() {}, removeEventListener() {} }));
   localStorage.clear(); sessionStorage.clear(); media.compact = false; media.phone = false; media.reduced = true;
   rf.fitView.mockClear(); rf.setViewport.mockReset(); rf.setViewport.mockImplementation(() => Promise.resolve(true)); rf.remeasure.mockClear(); rf.getNodes = () => [];
   window.history.replaceState(null, "", "/console-test/");
@@ -145,6 +148,78 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     expect(document.querySelectorAll(".ca-agent-host")).toHaveLength(1);
     view.unmount();
     expect(document.querySelector(".ca-agent-host")).toBeNull();
+  });
+
+  test("an optional Run file preserves the Agent and leaves Details' shared Evidence unchanged", () => {
+    fixture({ runFile: <section data-testid="lab-run-file">The lab's unchanged run panel</section> });
+    expect(screen.queryByTestId("lab-run-file")).toBeNull();
+    const draft = screen.getByLabelText("Persistent draft");
+    fireEvent.change(draft, { target: { value: "keep this run and unfinished draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run file" }));
+    expect(screen.getByTestId("lab-run-file")).toHaveTextContent("The lab's unchanged run panel");
+    expect(screen.queryByTestId("details-evidence")).toBeNull();
+    expect(screen.queryByTestId("unchanged-details")).toBeNull();
+    expect(draft).toHaveValue("keep this run and unfinished draft");
+    expect(JSON.parse(sessionStorage.getItem("agentRun.console:/console-test/"))).toBe("run");
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByTestId("details-evidence")).toHaveTextContent("Evidence");
+    expect(screen.queryByTestId("lab-run-file")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Run file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    expect(screen.queryByTestId("lab-run-file")).toBeNull();
+    expect(draft).toHaveValue("keep this run and unfinished draft");
+  });
+
+  test("a Run file render prop supplies exactly one Agent slot and preserves its draft", () => {
+    fixture({ runFile: (slot) => <section data-testid="lab-run-file">{slot}<p>The lab's run panel</p></section> });
+    const draft = screen.getByLabelText("Persistent draft");
+    fireEvent.change(draft, { target: { value: "keep the one supplied Agent and its draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run file" }));
+    expect(screen.getByTestId("lab-run-file")).toContainElement(screen.getByTestId("one-agent"));
+    expect(screen.getAllByTestId("ca-agent-slot")).toHaveLength(1);
+    expect(document.querySelectorAll(".ca-agent-host")).toHaveLength(1);
+    expect(draft).toHaveValue("keep the one supplied Agent and its draft");
+  });
+
+  test("an external header settles with an inline Run file and publishes its destinations once", async () => {
+    const published = vi.fn();
+    function ExternalRunFile() {
+      const [header, setHeader] = useState(null);
+      return <><div>{header?.node}</div><ConsoleViews externalHeader onViewChange={(view, extra) => { published(view); setHeader(extra); }}
+        labId="/external-run-file/" agent={<Agent turns={[]} />}
+        details={(slot) => <main>{slot}</main>} run={{ hops: [], shown: [], mode: "mock" }}
+        runFile={<section data-testid="external-run-file">Run record</section>} /></>;
+    }
+    render(<ExternalRunFile />);
+    expect(await screen.findByRole("button", { name: "Run file" })).toBeTruthy();
+    expect(published).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Run file" }));
+    expect(await screen.findByTestId("external-run-file")).toBeVisible();
+    expect(published).toHaveBeenCalledTimes(2);
+  });
+
+  test("a Run file enabled after mounting appears in both header destinations", () => {
+    const f = fixture();
+    expect(screen.queryByRole("button", { name: "Run file" })).toBeNull();
+    f.result.rerender(<ConsoleViews {...f} runFile={<section data-testid="lab-run-file">Run panel</section>} />);
+    expect(screen.getByRole("button", { name: "Run file" })).toBeVisible();
+    fireEvent.click(screen.getByTestId("menu-button"));
+    expect(within(screen.getByTestId("menu-sheet")).getByRole("button", { name: "Run file" })).toBeVisible();
+    fireEvent.click(within(screen.getByTestId("menu-sheet")).getByRole("button", { name: "Run file" }));
+    expect(screen.getByTestId("lab-run-file")).toBeVisible();
+  });
+
+  test("removing an open Run file returns to Details with the same mounted Agent", () => {
+    const f = fixture({ runFile: <section data-testid="lab-run-file">Run panel</section> });
+    fireEvent.click(screen.getByRole("button", { name: "Run file" }));
+    const draft = screen.getByLabelText("Persistent draft");
+    fireEvent.change(draft, { target: { value: "not lost when the gate closes" } });
+    f.result.rerender(<ConsoleViews {...f} runFile={null} />);
+    expect(screen.getByTestId("details-evidence")).toBeVisible();
+    expect(screen.queryByTestId("lab-run-file")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run file" })).toBeNull();
+    expect(draft).toHaveValue("not lost when the gate closes");
+    expect(screen.queryByRole("button", { name: "Run file" })).toBeNull();
   });
 
   test("Show details and back preserve the agent and draft; only Details offers the outer Story control", () => {
@@ -428,7 +503,7 @@ describe("Console optional props, held runs and neutral actors", () => {
   });
 
   test("the ordinary transition keeps the existing balanced phone arrangement", () => {
-    expect(compactConsoleLayout(["app", "as1", "as2", "mcp"], true, true, false, 313)).toEqual({ app: { x: 0, y: 0 }, as1: { x: 163, y: 0 }, as2: { x: 163, y: 96 }, mcp: { x: 0, y: 96 } });
+    expect(compactConsoleLayout(["app", "as1", "as2", "mcp"], true, true, false, 313)).toEqual({ app: { x: 0, y: 0 }, as1: { x: 163, y: 0 }, as2: { x: 163, y: 90 }, mcp: { x: 0, y: 90 } });
   });
 
   test("the diagram retains its supplied actors in the resizable canvas before a run", () => {
@@ -622,13 +697,13 @@ describe("required Console teaching", () => {
 });
 
 describe("Console route placement", () => {
-  test("repeated or supplied phone operations retain automatic collision-avoiding placement", () => {
-    const steps = [{ n: 1, kind: "poppy-discovery" }, { n: 2, kind: "poppy-session-call" }, { n: 3, kind: "poppy-session-call" }];
-    const first = phoneLabelAt(steps[1], steps, false, true);
-    const second = phoneLabelAt(steps[2], steps, false, true);
-    expect(first).toBeUndefined();
-    expect(second).toBeUndefined();
-    expect(phoneLabelAt(steps[1], steps, true, true)).toBeUndefined();
+  test("repeated and supplied phone operations retain measured collision-avoiding placement", () => {
+    const steps = [{ n: 1, kind: "poppy-discovery" }, { n: 2, kind: "poppy-session-call" }, { n: 3, kind: "poppy-session-call" }, ...Array.from({ length: 5 }, (_, n) => ({ n: n + 4, kind: "request" }))];
+    expect(phoneLabelAt(steps[1], steps, false, true)).toBeUndefined();
+    expect(phoneLabelAt(steps[2], steps, false, true)).toBeUndefined();
+    for (const step of steps) {
+      expect(phoneLabelAt(step, steps, true, true), `supplied caption ${step.n} is measured with its actual route`).toBeUndefined();
+    }
     expect(phoneLabelAt(steps[0], steps, false, true)).toEqual({ x: 286, y: 74 });
     expect(phoneLabelAt(steps[0], steps)).toBeUndefined();
   });
@@ -722,8 +797,8 @@ describe("Console flow, details and adjustable working widths", () => {
     const cast = ["browser", "bff", "idp", "gateway", "authorize", "mcp"];
     expect(Object.values(compactConsoleLayout(cast)).map((p) => p.y)).toEqual([0, 0, 0, 88, 88, 88]);
     expect(Object.values(compactConsoleLayout(cast)).map((p) => p.x)).toEqual([0, 240, 480, 480, 240, 0]);
-    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.y)).toEqual([0, 0, 0, 96, 96, 96]);
-    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.x)).toEqual([0, 100, 200, 200, 100, 0]);
+    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.y)).toEqual([0, 0, 0, 90, 90, 90]);
+    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.x)).toEqual([0, 100, 200, 0, 100, 200]);
     expect(Object.values(compactConsoleLayout(cast, true)).some((p) => p.y > 0)).toBe(true);
     // Four or fewer non-no-pop-up actors already sit in one row.
     expect(compactConsoleLayout(["browser", "agent", "idp", "api"])).toEqual({
@@ -1299,6 +1374,40 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(f.onAsk).not.toHaveBeenCalled();
   });
 
+  test("desktop fit can grow the diagram, but saved and explicit visitor heights still win", () => {
+    function HeightProbe() {
+      const diagram = useDiagramHeight("/console-test/");
+      return <><button type="button" aria-label="Probe fit" onClick={() => diagram.fit(600)} aria-valuenow={diagram.height} /><button type="button" aria-label="Probe manual fit" onClick={() => diagram.fit(600, true)} /><button type="button" aria-label="Probe resize" onClick={() => { diagram.onKeyDown({ key: "Home", preventDefault() {} }); }} /></>;
+    }
+    render(<HeightProbe />);
+    const value = () => screen.getByRole("button", { name: "Probe fit" }).getAttribute("aria-valuenow");
+    expect(value()).toBe("240");
+    fireEvent.click(screen.getByRole("button", { name: "Probe fit" }));
+    expect(value()).toBe("600");
+    expect(localStorage.getItem("agentRun.console-diagram-height:/console-test/")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Probe resize" }));
+    expect(value()).toBe("160");
+    expect(localStorage.getItem("agentRun.console-diagram-height:/console-test/")).toBe("160");
+    fireEvent.click(screen.getByRole("button", { name: "Probe fit" }));
+    expect(value()).toBe("160");
+    cleanup();
+    // Restore the saved explicit height on a compact page: growth stays off there.
+    media.compact = true;
+    render(<HeightProbe />);
+    expect(value()).toBe("160");
+    fireEvent.click(screen.getByRole("button", { name: "Probe manual fit" }));
+    expect(value()).toBe("160");
+    media.compact = false;
+    cleanup();
+    render(<HeightProbe />);
+    expect(value()).toBe("160");
+    fireEvent.click(screen.getByRole("button", { name: "Probe fit" }));
+    expect(value()).toBe("160");
+    fireEvent.click(screen.getByRole("button", { name: "Probe manual fit" }));
+    expect(value()).toBe("600");
+    expect(localStorage.getItem("agentRun.console-diagram-height:/console-test/")).toBe("160");
+  });
+
   test("oversized parked content scrolls in its own slot without a fixed dock cap clipping Send or Jump to latest", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
     const base = readFileSync(join(process.cwd(), "src/agent-run/agent-run.css"), "utf8");
@@ -1723,6 +1832,295 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(60 * viewport.zoom + viewport.y).toBeLessThanOrEqual(40);
   });
 
+  test("a supplied desktop graph grows its unsized canvas for every actor and the top return route", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 1100 }, clientHeight: { value: 240, configurable: true } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    for (const [x, y] of [[0, 220], [520, 0], [520, 440], [1040, 440]]) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x, top: y, width: 190, height: 83.5 }); root.append(node);
+    }
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    root.querySelector(".react-flow__node").append(name);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    route.classList.add("react-flow__edge-path");
+    route.getBBox = vi.fn(() => ({ x: 95, y: -58.66666666666667, width: 520, height: 278.6666666666667 }));
+    root.append(route);
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "14px" } : computedStyle.apply(this, args); });
+    const setViewport = vi.fn(() => Promise.resolve(true));
+    // useDiagramHeight.fit() returns the requested height before React paints it;
+    // ResizeObserver, not this callback, supplies the actual measured canvas next.
+    const onFitHeight = vi.fn((height) => height);
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport };
+    expect(await compactSuppliedGraph(flow, root, { onFitHeight, growHeight: true })).toBe(false);
+    expect(setViewport).not.toHaveBeenCalled();
+    expect(onFitHeight.mock.calls[0][0]).toBeGreaterThan(240);
+    expect(onFitHeight.mock.calls[0][0]).toBeLessThanOrEqual(720);
+    Object.defineProperty(root, "clientHeight", { value: onFitHeight.mock.results[0].value });
+    // The second transaction sees the owner's actual painted height, not a prediction.
+    expect(await compactSuppliedGraph(flow, root, { onFitHeight, growHeight: true })).toBe(true);
+    const viewport = setViewport.mock.calls[0][0];
+    const boxes = [
+      ...[[0, 220], [520, 0], [520, 440], [1040, 440]].map(([x, y]) => ({ x, y, width: 190, height: 83.5 })),
+      route.getBBox(),
+    ];
+    for (const box of boxes) {
+      expect(box.x * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(0);
+      expect((box.x + box.width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(1100);
+      expect(box.y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+      expect((box.y + box.height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(root.clientHeight);
+    }
+    expect(viewport.zoom).toBeGreaterThanOrEqual(10 / 14);
+    expect(route.getBBox).toHaveBeenCalled();
+    root.remove();
+  });
+
+  test("a supplied graph still receives its bounded fallback when growth is already capped", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 1100 }, clientHeight: { value: 720, configurable: true } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const boxes = [[0, 0], [200, 0], [400, 468], [600, 468]].map(([x, y]) => ({ x, y, width: 190, height: 83.5 }));
+    for (const box of boxes) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: box.x, top: box.y, width: box.width, height: box.height }); root.append(node);
+    }
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    root.querySelector(".react-flow__node").append(name);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    route.classList.add("react-flow__edge-path");
+    route.getBBox = vi.fn(() => ({ x: 95, y: 0, width: 520, height: 700 }));
+    const graphExtent = Math.max(...boxes.map((box) => box.y + box.height), 700);
+    expect(graphExtent).toBeGreaterThan(720 - 28);
+    root.append(route);
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "14px" } : computedStyle.apply(this, args); });
+    const setViewport = vi.fn(() => Promise.resolve(true));
+    // useDiagramHeight owns the 720px cap: the raw requested height can be larger.
+    const onFitHeight = vi.fn((height) => { const applied = Math.min(height, 720); if (applied > root.clientHeight) Object.defineProperty(root, "clientHeight", { value: applied }); return applied; });
+    const flow = { getViewport: () => ({ x: 0, y: -300, zoom: 1 }), setViewport };
+    // At the cap no resize will paint another frame: fit the whole graph now.
+    // The complete 700px extent fits the readable font floor only at the cap.
+    expect(await compactSuppliedGraph(flow, root, { onFitHeight, growHeight: true, shrink: true })).toBe(true);
+    expect(onFitHeight).toHaveBeenCalledOnce();
+    expect(onFitHeight.mock.calls[0][0]).toBeGreaterThan(720);
+    expect(onFitHeight.mock.results[0].value).toBe(720);
+    expect(root.clientHeight).toBe(720);
+    expect(setViewport).toHaveBeenCalledTimes(1);
+    const viewport = setViewport.mock.calls[0][0];
+    for (const box of [...boxes, route.getBBox()]) {
+      expect(box.x * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(0);
+      expect((box.x + box.width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(1100);
+      expect(box.y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+      expect((box.y + box.height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(720);
+    }
+    expect(viewport.zoom).toBeGreaterThanOrEqual(10 / 14);
+    root.remove();
+  });
+
+  test("a supplied graph retains its height and fits when readable growth would crop that height", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 500 }, clientHeight: { value: 240 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    for (const x of [0, 310, 620, 1000]) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x, top: 0, width: 190, height: 83.5 }); root.append(node);
+    }
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    route.classList.add("react-flow__edge-path");
+    route.getBBox = vi.fn(() => ({ x: 95, y: 0, width: 1024, height: 200 }));
+    root.append(route);
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    root.querySelector(".react-flow__node").append(name);
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "14px" } : computedStyle.apply(this, args); });
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) };
+    // useDiagramHeight.fit() already returns at least the current 240px, so a null
+    // means "do not grow", not "leave the old, clipped viewport untouched".
+    const onFitHeight = vi.fn((height) => height <= 240 ? 240 : null);
+    // The real desktop options deliberately omit acceptShrink: no readable fit exists.
+    expect(await compactSuppliedGraph(flow, root, { growHeight: true, shrink: true, onFitHeight })).toBe(false);
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+    const viewport = flow.setViewport.mock.calls[0][0];
+    const boxes = [[0, 0], [310, 0], [620, 0], [1000, 0]].map(([x, y]) => ({ x, y, width: 190, height: 83.5 }));
+    for (const box of boxes.concat(route.getBBox())) {
+      expect(box.x * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(0);
+      expect((box.x + box.width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(500);
+      expect(box.y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+      expect((box.y + box.height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(240);
+    }
+  });
+
+  test("a saved-height resize refits from the newly painted canvas instead of retaining the old viewport", async () => {
+    const observers = [];
+    const pendingFrames = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback) { this.callback = callback; observers.push(this); }
+      observe(node) { this.node = node; }
+      disconnect() {}
+    });
+    vi.stubGlobal("requestAnimationFrame", (callback) => {
+      pendingFrames.push(callback);
+      return pendingFrames.length;
+    });
+    const fit = vi.fn(() => Promise.resolve(true));
+    function Probe() {
+      const ref = useContainerFit(fit);
+      return <div ref={(node) => {
+        ref.current = node;
+        if (node) Object.defineProperties(node, {
+          clientWidth: { configurable: true, value: 1354 },
+          clientHeight: { configurable: true, value: 720 },
+        });
+      }} data-testid="resize-probe" />;
+    }
+    render(<Probe />);
+    const root = screen.getByTestId("resize-probe");
+    const observer = observers.find((candidate) => candidate.node === root);
+    const observeResize = (entries) => observer.callback(entries);
+    expect(observer).toBeTruthy();
+    const oldViewport = { x: 28, y: 81.141, zoom: 1.05528 };
+    let paintedViewport = oldViewport;
+    const flow = {
+      getViewport: () => paintedViewport,
+      setViewport: vi.fn((viewport) => { paintedViewport = viewport; return Promise.resolve(true); }),
+    };
+    const graphBounds = [
+      [0, 220, 190, 88.5], [520, 0, 190, 88.5], [520, 440, 190, 88.5], [1040, 440, 190, 71],
+      [190, 44, 330, 220], [95, -58.667, 520, 278.667], [190, 310, 330, 174], [95, 528.5, 520, 247], [190, 310, 330, 174],
+    ];
+    const paintGraph = (viewport) => {
+      root.replaceChildren();
+      // Supplied graph coordinates never change: only React Flow's painted viewport does.
+      graphBounds.forEach(([x, y, width, height], index) => {
+        const isPath = index >= 4;
+        const element = isPath ? document.createElementNS("http://www.w3.org/2000/svg", "path") : document.createElement("div");
+        if (isPath) element.setAttribute("class", "react-flow__edge-path");
+        else element.className = "react-flow__node";
+        element.getBoundingClientRect = () => ({
+          left: x * viewport.zoom + viewport.x,
+          top: y * viewport.zoom + viewport.y,
+          width: width * viewport.zoom,
+          height: height * viewport.zoom,
+        });
+        if (isPath) element.getBBox = () => ({ x, y, width, height });
+        root.append(element);
+      });
+      const name = document.createElement("span");
+      name.className = "tp-node__name";
+      root.querySelector(".react-flow__node").append(name);
+    };
+    paintGraph(paintedViewport);
+    const actorName = root.querySelector(".tp-node__name");
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) {
+      return args[0] === actorName ? { fontSize: "13px" } : computedStyle.apply(this, args);
+    });
+    // A visitor's saved explicit diagram height refuses ordinary automatic growth.
+    const onFitHeight = vi.fn((height, force = false) => force ? height : null);
+    const measurePaintedCanvas = async () => {
+      const result = await compactSuppliedGraph(flow, root, { shrink: true, growHeight: false, onFitHeight });
+      root.dataset.lastFit = String(result);
+      return result;
+    };
+    // The ordinary Canvas owns the first fit. Pass its transaction on every resize,
+    // never call it manually to bypass the observer.
+    fit.mockImplementation(measurePaintedCanvas);
+    await act(async () => {
+      observeResize([{ contentRect: { width: 1354, height: 720 } }]);
+      // The initial ResizeObserver record performs React Flow's ordinary first
+      // fit. The custom supplied-route measurement still waits for this commit.
+      expect(fit).toHaveBeenCalledTimes(1);
+      expect(fit).toHaveBeenCalledWith({ padding: 0.15, duration: 0, maxZoom: 1 });
+    });
+    await act(async () => {
+      for (const pending of pendingFrames.splice(0)) pending(0);
+      await fit.mock.results.at(-1)?.value;
+    });
+    expect(await fit.mock.results.at(-1)?.value, JSON.stringify({ viewport: paintedViewport, fit: root.dataset.fit })).toBe(true);
+    paintGraph(paintedViewport);
+    flow.setViewport.mockClear();
+    fit.mockClear();
+    Object.defineProperties(root, {
+      clientWidth: { configurable: true, value: 1354 },
+      clientHeight: { configurable: true, value: 200 },
+    });
+    // React Flow has painted the new 200px canvas, but its old viewport still clips the supplied graph.
+    await act(async () => { observeResize([{ contentRect: { width: 1354, height: 200 } }]); });
+    await act(async () => {
+      for (const pending of pendingFrames.splice(0)) pending(16);
+      await fit.mock.results.at(-1)?.value;
+    });
+    expect(observer.node).toBe(root);
+    expect(fit).toHaveBeenCalledOnce();
+    expect(onFitHeight, "saved height remains page-local").not.toHaveBeenCalled();
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+    const viewport = flow.setViewport.mock.calls[0][0];
+    expect(viewport).not.toEqual(oldViewport);
+    expect(viewport.zoom).toBeLessThan(1);
+    // The explicit 200px height cannot hold a 13px actor name at 10px: this is
+    // a provisional full-graph result, never a clipped actor-only "readable fit".
+    expect(root.dataset.lastFit).not.toBe("true");
+    for (const [x, y, width, height] of graphBounds) {
+      expect(x * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(0);
+      expect((x + width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(1354);
+      expect(y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+      expect((y + height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(200);
+    }
+  });
+
+  test("a supplied phone graph fits every actor and arc inside its fixed 200px canvas without changing geometry", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 320 }, clientHeight: { value: 200 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    root.closest = () => ({ dataset: { maxZoom: "1" } });
+    const nodes = [[0, 0, 128, 82], [170, 0, 128, 98.25], [170, 108, 128, 82], [0, 108, 128, 82]];
+    for (const [x, y, width, height] of nodes) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x, top: y, width, height }); root.append(node);
+    }
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    root.querySelector(".react-flow__node").append(name);
+    const routes = [[128, 41, 42, 8.125], [64, -44, 170, 44], [128, 41, 42, 108], [64, 82, 170, 124.93049621582031], [128, 41, 42, 108]];
+    for (const [x, y, width, height] of routes) {
+      const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+      route.getBBox = () => ({ x, y, width, height }); root.append(route);
+    }
+    const legend = document.createElement("div"); legend.className = "console-flow-legend";
+    legend.getBoundingClientRect = () => ({ left: 0, top: 200, right: 190, bottom: 237.6875 });
+    const controls = document.createElement("div"); controls.className = "react-flow__controls";
+    controls.getBoundingClientRect = () => ({ left: 12, top: 164, right: 44, bottom: 196 });
+    const parent = document.createElement("div"); parent.append(root, legend, controls);
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "13px" } : computedStyle.apply(this, args); });
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) };
+    const onFitHeight = vi.fn(() => null);
+    const fitted = await compactSuppliedGraph(flow, root, { shrink: true, acceptShrink: true, growHeight: true, onFitHeight });
+    expect(fitted, JSON.stringify({ calls: flow.setViewport.mock.calls, growth: onFitHeight.mock.calls, fit: root.dataset.fit })).toBe(true);
+    const viewport = flow.setViewport.mock.calls[0][0];
+    expect(viewport.zoom).toBeLessThanOrEqual(0.85);
+    expect(onFitHeight).not.toHaveBeenCalled();
+    for (const [x, y, width, height] of [...nodes, ...routes]) {
+      expect(x * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(0);
+      expect((x + width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(320);
+      expect(y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(0);
+      expect((y + height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(200);
+    }
+  });
+
+  test("an actor-only supplied graph never requests height from an empty route extent", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 320 }, clientHeight: { value: 200 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const node = document.createElement("div"); node.className = "react-flow__node";
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 190, height: 83.5 }); root.append(node);
+    const onFitHeight = vi.fn();
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => Promise.resolve(true)) };
+    await compactSuppliedGraph(flow, root, { onFitHeight, growHeight: true });
+    expect(onFitHeight).not.toHaveBeenCalled();
+    root.remove();
+  });
+
   test("a superseded supplied-graph fit cannot report success after its viewport write", async () => {
     const root = document.createElement("div");
     Object.defineProperties(root, { clientWidth: { value: 400 }, clientHeight: { value: 240 } });
@@ -1890,6 +2288,49 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
       expect((box.x + box.width) * viewport.zoom + viewport.x).toBeLessThanOrEqual(400.01);
       expect((box.y + box.height) * viewport.zoom + viewport.y).toBeLessThanOrEqual(160.01);
     }
+  });
+
+  test("a 200px phone panel paints its readable reflow geometry without certifying a clipped fit", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 200 }, clientHeight: { value: 40 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "12px" } : computedStyle.apply(this, args); });
+    for (const x of [0, 100, 200]) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x, top: 0, width: 90, height: 20 });
+      root.append(node);
+    }
+    root.firstChild.append(name);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+    route.getBBox = () => ({ x: 0, y: 0, width: 290, height: 20 }); root.append(route);
+    const setViewport = vi.fn(() => Promise.resolve(true));
+    const fitted = await fitConsoleRoutes({ getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport }, root,
+      { expectedPaths: 1, minZoom: 10 / 12, acceptShrink: true, padding: 0 });
+    expect(fitted).toBe(false);
+    expect(setViewport).toHaveBeenCalledOnce();
+    expect(setViewport.mock.calls[0][0].zoom * 12).toBeGreaterThanOrEqual(10);
+    root.remove();
+  });
+
+  test("a narrow non-phone graph never certifies actor names below 10px", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 200 }, clientHeight: { value: 40 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const name = document.createElement("span"); name.className = "tp-node__name";
+    const computedStyle = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { return args[0] === name ? { fontSize: "14px" } : computedStyle.apply(this, args); });
+    const node = document.createElement("div"); node.className = "react-flow__node";
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 20 }); node.append(name); root.append(node);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+    route.getBBox = () => ({ x: 0, y: 0, width: 1000, height: 20 }); root.append(route);
+    const setViewport = vi.fn(() => Promise.resolve(true));
+    const fitted = await fitConsoleRoutes({ getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport }, root, { expectedPaths: 1, minZoom: 0.2 });
+    expect(fitted).toBe(false);
+    const viewport = setViewport.mock.calls.at(-1)?.[0];
+    expect(viewport?.zoom * 14).toBeGreaterThanOrEqual(10);
+    root.remove();
   });
 
   test("mixed prompt categories keep uncategorized lab prompts visible without inventing a category", () => {
@@ -2622,7 +3063,7 @@ describe("Console audit fixes", () => {
   test("a phone lays five or six actors in three columns, and its cards are narrower than the column pitch", () => {
     const five = compactConsoleLayout(["a", "b", "c", "d", "e"], true, true, false, 289);
     expect(new Set(Object.values(five).map((p) => p.x))).toEqual(new Set([0, 100, 200]));
-    expect(new Set(Object.values(five).map((p) => p.y))).toEqual(new Set([0, 96]));
+    expect(new Set(Object.values(five).map((p) => p.y))).toEqual(new Set([0, 90]));
     const card = Number(phoneCss().match(/\.tp-node\[data-console="true"\] \{ width: (\d+)px;/)[1]);
     expect(card).toBeLessThanOrEqual(133); // the smallest two-column pitch compactConsoleLayout uses
   });
@@ -2641,7 +3082,7 @@ describe("Console audit fixes", () => {
 describe("Console audit fixes: review follow-up", () => {
   test("phone rows are far enough apart for a card with a two-line subtitle", () => {
     const four = compactConsoleLayout(["a", "b", "c", "d"], true, true, false, 289);
-    expect(new Set(Object.values(four).map((p) => p.y))).toEqual(new Set([0, 96]));
+    expect(new Set(Object.values(four).map((p) => p.y))).toEqual(new Set([0, 90]));
     expect(compactConsoleLayout(["a", "b", "c", "d"], true, false, false, 700).c.y).toBe(60);
   });
 

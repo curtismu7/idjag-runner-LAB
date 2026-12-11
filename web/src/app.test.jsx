@@ -1,9 +1,11 @@
+import fs from 'node:fs';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, fireEvent, within } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import React from 'react';
 import App from './App.jsx';
 import FlowTab from './FlowTab.jsx';
+import InspectorTab from './InspectorTab.jsx';
 import { TokenView } from './components.jsx';
 import { setJsonView } from './components/JsonPane.jsx';
 import { isExpectedRefusal, relativeExpiry, WORKSPACE } from './api.js';
@@ -13,24 +15,303 @@ const FIXTURE_HEADER = btoa(JSON.stringify({ alg: 'RS512', typ: 'oauth-id-jag+jw
 const FIXTURE_CLAIMS = btoa(JSON.stringify({ iss: 'https://pf.example', aud: 'test-resource-client', sub: 'test-user', exp: Math.floor(Date.now() / 1000) + 600 }))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const FIXTURE_ID_JAG = `${FIXTURE_HEADER}.${FIXTURE_CLAIMS}.c2ln`;
+const realInfo = () => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) }));
+const shellViews = (name) => {
+  const button = [...document.querySelectorAll('button, a')].find((el) => el.textContent.trim() === name || el.getAttribute('aria-label') === name);
+  if (!button) throw new Error(`Missing shared view control: ${name}`);
+  fireEvent.click(button);
+};
 
 beforeEach(() => {
   vi.unstubAllGlobals();
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
+  // Ordinary protocol tests exercise the immediate reduced-motion preset path;
+  // console-flow.test.jsx separately pins the animated path and its timers.
+  vi.stubGlobal('matchMedia', (query) => ({
+    matches: query.includes('prefers-reduced-motion'), media: query,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+  }));
   setJsonView('form'); // the Form | JSON choice is shared module state: tests that read pane text say which view they mean
   // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (the kit tests the typing).
   vi.stubGlobal('matchMedia', (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} }));
 });
 
 describe('App shell', () => {
-  it('renders the existing destinations and opens on a REAL modal that says it drives a real PingFederate, with no banner on any tab', () => {
+  it('switches through the shared header exactly once, remounts protocol state, reopens the MOCK modal, then returns to REAL', async () => {
+    let source = 'real';
+    const fetchMock = vi.fn().mockImplementation(async (path, init) => {
+      if (path === '/api/mode') { source = JSON.parse(init.body).source; return { ok: true, json: () => Promise.resolve({ source }) }; }
+      return { ok: true, json: () => Promise.resolve({ demo: { version: '0.1.0' }, source, realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(JSON.parse(fetchMock.mock.calls.find(([path]) => path === '/api/mode')[1].body)).toEqual({ source: 'mock' });
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock');
+    expect(screen.getByTestId('mode-modal').textContent).toMatch(/simulated/i);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    expect(screen.getByLabelText('Client ID')).toHaveValue('mock-auth-client');
+    expect(screen.getByTestId('f-csec')).toBeDisabled();
+    expect(screen.getByTestId('f-csec')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByTestId('mode-real'));
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'real');
+    // Wait for the authoritative removeItem, not merely the first modal paint.
+    // The pre-fix code leaves the previously dismissed REAL flag set here.
+    await vi.waitFor(() => expect(sessionStorage.getItem('ilr-mode-seen-real')).toBeNull('the selected mode is cleared before dismissal'));
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    expect(screen.queryByTestId('mode-modal')).toBeNull('the selected REAL explanation stays dismissed until REAL is selected again');
+    expect(sessionStorage.getItem('ilr-mode-seen-real')).toBe('1');
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock');
+    await vi.waitFor(() => expect(sessionStorage.getItem('ilr-mode-seen-mock')).toBeNull('the next selected MOCK explanation is cleared too'));
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    expect(sessionStorage.getItem('ilr-mode-seen-mock')).toBe('1');
+    fireEvent.click(screen.getByTestId('mode-real'));
+    // The visible modal now describes REAL. Closing it must not dismiss MOCK under a reused dialog instance.
+    await vi.waitFor(() => expect(screen.getByTestId('mode-modal')).toHaveAttribute('data-mode', 'real'));
+    await vi.waitFor(() => expect(sessionStorage.getItem('ilr-mode-seen-real')).toBeNull());
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    expect(sessionStorage.getItem('ilr-mode-seen-real')).toBe('1', 'the visible selected REAL explanation was dismissed');
+    // Retaining the already-dismissed MOCK flag does not affect the selected REAL modal.
+    expect(screen.queryByTestId('mode-modal')).toBeNull();
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock');
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByTestId('mode-real'));
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'real');
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/mode').map(([, init]) => JSON.parse(init.body))).toEqual([{ source: 'mock' }, { source: 'real' }, { source: 'mock' }, { source: 'real' }, { source: 'mock' }, { source: 'real' }]);
+  });
+
+  it('admits only one same-tick mode switch and disables desktop and phone controls until it settles', async () => {
+    let release;
+    const switching = new Promise((resolve) => { release = resolve; });
+    const fetchMock = vi.fn().mockImplementation((path, init) => {
+      if (path === '/api/mode') return switching.then(() => ({ ok: true, json: () => Promise.resolve({ source: 'mock' }) }));
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByTestId('menu-button'));
+    act(() => { screen.getByTestId('mode-mock').click(); });
+    act(() => { screen.getByTestId('mode-real').click(); });
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/mode')).toHaveLength(1);
+    expect(screen.getByTestId('mode-mock')).toBeDisabled();
+    expect(screen.getByTestId('mode-real')).toBeDisabled();
+    expect(screen.getByTestId('sheet-mode-mock')).toBeDisabled();
+    expect(screen.getByTestId('sheet-mode-real')).toBeDisabled();
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/mode')).toHaveLength(1);
+    release();
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock');
+    expect(screen.getByTestId('mode-mock')).toBeEnabled();
+  });
+
+  it('keeps Flow and Inspector protocol controls unmounted while the initial mode metadata is pending', async () => {
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const fetchMock = vi.fn().mockImplementation(async (path) => {
+      if (path === '/api/info') return pending;
+      return { ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    expect(screen.getByText('Checking whether this workspace is Mock or Real. Protocol actions stay unavailable until metadata responds.')).toBeVisible();
+    expect(screen.queryByTestId('console-view')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start pi.flow sign-in' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry mode metadata' })).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'JWKS / Inspector' }));
+    expect(screen.queryByRole('heading', { name: 'JWKS / Inspector', level: 1 })).toBeNull();
+    expect(screen.queryByText(/^MOCK:/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fetch JWKS' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Decode & check' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save runtime URL' })).toBeNull();
+    expect(screen.queryByLabelText('Token')).toBeNull();
+    release({ ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true, runtimeUrl: 'https://mock.pingfederate.example' }) });
+    expect(await screen.findByRole('heading', { name: 'JWKS / Inspector', level: 1 })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Fetch JWKS' })).toBeEnabled();
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByRole('link', { name: 'Flow' }));
+    expect(screen.getByRole('button', { name: 'Start pi.flow sign-in' })).toBeEnabled();
+  });
+
+  it('keeps the initial metadata read recoverable when an early mode switch is rejected', async () => {
+    let release;
+    const firstInfo = new Promise((resolve) => { release = resolve; });
+    const fetchMock = vi.fn().mockImplementation(async (path) => {
+      if (path === '/api/info') return firstInfo;
+      if (path === '/api/mode') return { ok: false, status: 409, json: () => Promise.resolve({ message: 'Switch refused' }) };
+      return { ok: true, json: () => Promise.resolve({}) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/mode', expect.anything()));
+    release({ ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Switch refused');
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'Retry mode metadata' })).toBeNull();
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    await vi.waitFor(() => expect(screen.queryByTestId('mode-modal')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Start pi.flow sign-in' })).toBeEnabled();
+  });
+
+  it('keeps the verification badge while scoping Flow view controls to the Flow tab', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path) => ({
+      ok: true,
+      json: () => Promise.resolve(path === '/api/shelf'
+        ? { shelfUrl: 'http://shelf.example', demos: [{ id: 'idjag-runner', verification: { status: 'verified', label: 'Verified', note: '', updatedAt: '2026-11-15', source: 'shipped' } }] }
+        : { source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }),
+    })));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    shellViews('Show details');
+    expect(screen.queryByRole('button', { name: 'Console view' })).toBeVisible();
+    fireEvent.click(screen.getByRole('link', { name: 'JWKS / Inspector' }));
+    expect(screen.queryByRole('button', { name: 'Console view' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show details' })).toBeNull();
+    expect(await screen.findByText('Verified')).toBeVisible();
+    fireEvent.click(screen.getByRole('link', { name: 'Flow' }));
+    expect(screen.getByRole('button', { name: 'Console view' })).toBeVisible();
+  });
+
+  it('does not let a delayed pre-switch info read restore the old mode', async () => {
+    let release;
+    const first = new Promise((resolve) => { release = resolve; });
+    const fetchMock = vi.fn().mockImplementation(async (path) => {
+      if (path === '/api/info' && fetchMock.mock.calls.filter(([name]) => name === '/api/info').length === 1) return release;
+      if (path === '/api/mode') return { ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true }) };
+      return { ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    // Unknown metadata is not Real: an explicit user choice supplies the authoritative mode.
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    await vi.waitFor(() => expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'true'));
+    await vi.waitFor(() => expect(screen.getByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock'));
+    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    release({ ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) });
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([path]) => path === '/api/info')).toHaveLength(2));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('does not label an unknown initial mode as Real or expose protocol actions; Retry loads Mock', async () => {
+    let fail = true;
+    const fetchMock = vi.fn().mockImplementation(async (path) => {
+      if (path === '/api/info' && fail) throw new Error('metadata unavailable');
+      return { ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true, runtimeUrl: 'https://mock.pingfederate.example' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cannot determine whether this workspace is Mock or Real');
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('mode-real')).toBeDisabled();
+    expect(screen.getByTestId('mode-mock')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/mode', expect.anything());
+    expect(screen.getByRole('heading', { name: 'Mode metadata is unavailable' })).toBeVisible();
+    expect(screen.queryByTestId('console-view')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start pi.flow sign-in' })).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry mode metadata' }));
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('console-view')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start pi.flow sign-in' })).toBeEnabled();
+  });
+
+  it('gates the Inspector behind the same unknown-mode error and Retry', async () => {
+    let fail = true;
+    const fetchMock = vi.fn().mockImplementation(async (path) => {
+      if (path === '/api/info' && fail) throw new Error('metadata unavailable');
+      return { ok: true, json: () => Promise.resolve({ source: 'mock', realAvailable: true, runtimeUrl: 'https://mock.pingfederate.example' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cannot determine whether this workspace is Mock or Real');
+    fireEvent.click(screen.getByRole('link', { name: 'JWKS / Inspector' }));
+    expect(screen.getByRole('heading', { name: 'Mode metadata is unavailable' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'JWKS / Inspector', level: 1 })).toBeNull();
+    expect(screen.queryByText(/^MOCK:/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fetch JWKS' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Decode & check' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save runtime URL' })).toBeNull();
+    expect(screen.queryByLabelText('Token')).toBeNull();
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/jwks' || path === '/api/decode')).toEqual([]);
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry mode metadata' }));
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    expect(screen.getByRole('heading', { name: 'JWKS / Inspector', level: 1 })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Fetch JWKS' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Decode & check' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Token'), { target: { value: FIXTURE_ID_JAG } });
+    expect(screen.getByRole('button', { name: 'Decode & check' })).toBeEnabled();
+  });
+
+  it('uses the authoritative switch response to remount when the follow-up info read fails', async () => {
+    let infoReads = 0;
+    const fetchMock = vi.fn().mockImplementation(async (path, init) => {
+      if (path === '/api/mode') return { ok: true, json: () => Promise.resolve({ source: 'mock' }) };
+      if (path === '/api/info' && ++infoReads > 1) throw new Error('metadata unavailable');
+      return { ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example' }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(await screen.findByTestId('mode-modal')).toHaveAttribute('data-mode', 'mock');
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    expect(screen.getByTestId('mode-mock')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    expect(screen.getByLabelText('Client ID')).toHaveValue('mock-auth-client');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(fetchMock.mock.calls.filter(([path]) => path === '/api/info')).toHaveLength(2);
+  });
+
+  it('decodes an offline Mock token against its synthetic JWKS', async () => {
+    const payload = Buffer.from(JSON.stringify({ sub: 'mock-user', mock: true })).toString('base64url');
+    const token = `${FIXTURE_HEADER}.${payload}.mock-not-a-signature`;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ header: { kid: 'mock-synthetic-key' }, claims: { sub: 'mock-user', mock: true }, kidMatch: true, jwksKeys: [], trace: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<InspectorTab mode="mock" runtimeUrl="https://mock.pingfederate.example" />);
+    fireEvent.change(screen.getByLabelText('Token'), { target: { value: token } });
+    const decode = screen.getByRole('button', { name: 'Decode & check' });
+    expect(decode).toBeEnabled();
+    fireEvent.click(decode);
+    expect(await screen.findByTestId('decode-result')).toHaveTextContent('mock-user');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ token });
+  });
+
+  it('does not change the visible mode or call a protocol action if the server refuses a switch', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path) => path === '/api/info'
+      ? { ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://pf.example' }) }
+      : { ok: false, status: 400, json: () => Promise.resolve({ message: 'Invalid mode' }) }));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
+    fireEvent.click(screen.getByTestId('mode-mock'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid mode');
+    expect(screen.getByTestId('mode-real')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: 'Fetch JWKS' })).toBeNull();
+  });
+
+  it('renders the existing destinations and opens on a REAL modal that says it drives a real PingFederate, with no banner on any tab', async () => {
+    realInfo();
     render(<App />);
     for (const label of ['Flow', 'Trace', 'JWKS / Inspector', 'Setup guide', 'About']) {
       expect(screen.getByRole('link', { name: label })).toBeTruthy();
     }
-    const modal = screen.getByTestId('mode-modal');
+    const modal = await screen.findByTestId('mode-modal');
     expect(modal.dataset.mode).toBe('real');
     expect(modal.textContent).toMatch(/REAL/);
     expect(modal.textContent).toMatch(/real PingFederate/);
@@ -45,8 +326,9 @@ describe('App shell', () => {
   });
 
   it('keeps the protocol agent and its sign-in dialog mounted across every destination', async () => {
+    realInfo();
     render(<App />);
-    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 1 · Sign in' } });
     fireEvent.click(screen.getByTestId('console-prompt-act1'));
     await vi.waitFor(() => expect(screen.getByTestId('signin-dialog')).toHaveAttribute('open'));
@@ -59,9 +341,10 @@ describe('App shell', () => {
     }
   });
 
-  it('Got it closes the modal for the session; a remount in the same session does not bring it back', () => {
+  it('Got it closes the modal for the session; a remount in the same session does not bring it back', async () => {
+    realInfo();
     const { unmount } = render(<App />);
-    fireEvent.click(screen.getByTestId('mode-modal-ok'));
+    fireEvent.click(await screen.findByTestId('mode-modal-ok'));
     expect(screen.queryByTestId('mode-modal')).toBeNull();
     unmount();
     render(<App />);
@@ -69,6 +352,7 @@ describe('App shell', () => {
   });
 
   it('keeps the setup guide and its Postman downloads reachable', () => {
+    realInfo();
     render(<App />);
     fireEvent.click(screen.getByRole('link', { name: 'Setup guide' }));
     expect(screen.getByRole('heading', { name: 'Set up PingFederate + Postman' })).toBeTruthy();
@@ -79,7 +363,7 @@ describe('App shell', () => {
   it('shows the current version in the shared Help menu from /api/info', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ demo: { version: '0.1.0' }, runtimeUrl: 'https://pf-runtime.example', workspace: 'w1', mode: 'live' }),
+      json: () => Promise.resolve({ demo: { version: '0.1.0' }, source: 'real', realAvailable: true, runtimeUrl: 'https://pf-runtime.example', workspace: 'w1', mode: 'live' }),
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
@@ -92,7 +376,7 @@ describe('App shell', () => {
   });
 
   it('sends the workspace header on every api call, in all tabs', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ runtimeUrl: 'https://x.example', trace: [], keys: [] }) });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ source: 'real', realAvailable: true, runtimeUrl: 'https://x.example', trace: [], keys: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/info', expect.anything()));
@@ -104,6 +388,88 @@ describe('App shell', () => {
       expect(init.headers['X-Lab-Workspace']).toBe(WORKSPACE);
     }
     vi.unstubAllGlobals();
+  });
+});
+
+describe('offline Mock protocol UI', () => {
+  it('drives Acts 1–3 and an expected refusal without sending client ids or secrets to later Mock routes', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (path) => ({ ok: true, json: () => Promise.resolve(
+      path === '/api/flow/act1' ? (fetchMock.mock.calls.filter(([p]) => p === path).length === 1
+        ? { flowStarted: true, flowId: 'mock-flow-1', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] }
+        : { tokens: { idToken: {}, accessToken: {}, refreshToken: {} }, trace: [] })
+        : path === '/api/flow/act2' ? { idJag: {}, idJagHeader: { typ: 'oauth-id-jag+jwt' }, trace: [] }
+          : path === '/api/flow/act3/redeem' ? { tokens: { accessToken: {} }, trace: [] }
+            : path === '/api/flow/act3/introspect' ? { introspection: { active: true, mock: true }, trace: [] }
+              : { expected: true, refused: true, pfStatus: 400, pfError: 'invalid_grant', trace: [] }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab mode="mock" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start pi.flow sign-in' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'mock-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Run Act 2' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Run Act 2' }));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Redeem ID-JAG' })).toBeEnabled());
+    for (const name of ['Redeem ID-JAG', 'Introspect access token']) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      await vi.waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+    }
+    fireEvent.click(screen.getByRole('button', { name: /forged assertion/i }));
+    await screen.findByTestId('act4-result');
+    const bodies = fetchMock.mock.calls.filter(([path]) => path.startsWith('/api/flow/act'))
+      .map(([, init]) => [init.headers['Content-Type'], JSON.parse(init.body)]);
+    expect(bodies.slice(0, 2)[0][1]).toEqual({ clientId: 'mock-auth-client', clientSecret: '', scope: 'openid chat.read chat.history' });
+    for (const [contentType, body] of bodies.slice(2)) {
+      expect(contentType).toBe('application/json');
+      expect(body).not.toHaveProperty('clientId');
+      expect(body).not.toHaveProperty('clientSecret');
+    }
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/flow/act1', '/api/flow/act1', '/api/flow/act2', '/api/flow/act3/redeem', '/api/flow/act3/introspect', '/api/flow/act4/invalid_grant',
+    ]);
+  });
+});
+
+describe('Run file', () => {
+  it('keeps the Agent mounted and the unchanged observability panel in its own tab, with five Evidence views in Details', async () => {
+    localStorage.setItem('cal.ev.record:idjag-runner', 'on');
+    vi.spyOn(Storage.prototype, 'setItem');
+    realInfo();
+    const { container } = render(<FlowTab />);
+    await vi.waitFor(() => expect(container.querySelector('.agentcol')).not.toBeNull());
+    expect(screen.queryByTestId('run-observability')).toBeNull();
+    shellViews('Show details');
+    expect(screen.getByTestId('evidence-tabs').querySelectorAll('button')).toHaveLength(5);
+    shellViews('Run file');
+    expect(container.querySelector('.agentcol')).not.toBeNull();
+    expect(screen.getByTestId('composer-input')).toBeVisible();
+    expect(screen.getByTestId('run-observability')).toBeVisible();
+    expect(screen.getByText("What each layer logged for this run")).toBeVisible();
+    expect(container.querySelector('.console-agent--standard [data-testid="run-observability"]')).toBeNull();
+    expect(screen.queryByTestId('evidence-tabs')).toBeNull();
+    shellViews('Console view');
+    expect(container.querySelector('.agentcol')).not.toBeNull();
+    expect(screen.queryByTestId('run-observability')).toBeNull();
+    shellViews('Show details');
+    expect(screen.getByTestId('evidence-tabs').querySelectorAll('button')).toHaveLength(5);
+    shellViews('Run file');
+    localStorage.setItem('cal.ev.record:idjag-runner', 'off');
+    fireEvent(window, new StorageEvent('storage', { key: 'cal.ev.record:idjag-runner', newValue: 'off' }));
+    expect(await screen.findByTestId('evidence-tabs')).toBeVisible();
+    expect(screen.queryByTestId('run-observability')).toBeNull();
+    expect(screen.getByTestId('composer-input')).toBeVisible();
+    // There is no Run record toggle without evidence. The disabled destination falls
+    // back cleanly, and the mounted Agent remains available; a completed run's toggle
+    // and single-write lifecycle are covered in console-flow.test.jsx.
+    expect(screen.queryByTestId('toggle-run-record')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Run file' })).toBeNull();
+    expect(localStorage.getItem('cal.ev.record:idjag-runner')).toBe('off');
+    vi.restoreAllMocks();
+  });
+
+  it('uses only the standard TopMenu header styling', () => {
+    const css = fs.readFileSync('src/app.css', 'utf8');
+    expect(css).not.toMatch(/^\.shell-(?:bar|brand|nav|right)/m);
   });
 });
 
@@ -281,13 +647,13 @@ describe('Act 4 expected-refusal styling', () => {
     expect(fetchMock.mock.calls[3][0]).toBe('/api/flow/act3/redeem');
   });
 
-  it('retains the client secret for the later acts when the credentials leave the page', async () => {
+  it('retains the resource client secret for the forged-assertion probe when the credentials leave the page', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ expected: true, refused: true, pfStatus: 400, pfError: 'invalid_grant', trace: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     render(<FlowTab />);
     fireEvent.click(screen.getByRole('button', { name: /forged assertion/i }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).clientSecret).toBe('idjagAcSecret1234');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).clientSecret).toBe('rasSecret1234');
     expect(await screen.findByTestId('act4-result')).toBeTruthy();
   });
 
@@ -358,6 +724,7 @@ describe('secret hygiene', () => {
   });
 
   it('the persisted theme preference never holds secrets', () => {
+    realInfo();
     render(<App />);
     fireEvent.click(screen.getByTestId('view-menu'));
     fireEvent.click(screen.getByTestId('view-theme-dark'));

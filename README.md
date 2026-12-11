@@ -3,7 +3,7 @@
 Tier: Tester
 Repo: https://github.com/curtismu7/idjag-runner-LAB
 
-A lab that lets SEs run the PingFederate ID-JAG (Identity Assertion JWT Authorization Grant, cross-app access) demo without Postman. **Real PingFederate only** (owner-approved exception, 2026-11-06; precedent: cimd-lab): no mock mode ships here — the lab refuses to start a flow until a PingFederate 13.1+ runtime is configured.
+A lab that lets SEs run the PingFederate ID-JAG (Identity Assertion JWT Authorization Grant, cross-app access) demo without Postman. The shared **Mock / Real** switch chooses the protocol peer: Mock drives all four acts against a fully offline, synthetic peer and marks its records simulated; Real uses the configured PingFederate 13.1+ runtime and starts in that mode by default.
 
 Default PF runtime: the owner's demo PingFederate host, built into the lab as its default (idjag-* demo objects pre-created), editable to **any** PingFederate 13.1+ https origin — any host and port are accepted by design (loopback http is allowed for tests only). **SE demo setup:** the idjag-* PF objects (OAuth clients, password-grant token policy, ID-JAG processor policy, resource-AS client) must exist on the target PingFederate before this lab can run a flow. Client secrets are typed per session and are write-only: never returned by any API, never logged, redacted in every trace.
 
@@ -68,7 +68,7 @@ The compose publish is `127.0.0.1:`-only (pinned by a test): this lab talks to a
 
 ## Run from a clone
 
-Prerequisites: Node 26 or newer for the host-run form; Docker (OrbStack) only for the Docker form. There is no mock mode: a flow needs a reachable PingFederate 13.1+ runtime.
+Prerequisites: Node 26 or newer for the host-run form; Docker (OrbStack) only for the Docker form. Mock needs no external runtime. Real needs a reachable PingFederate 13.1+ runtime with the required idjag-* objects.
 
 ```bash
 git clone https://github.com/curtismu7/idjag-runner-LAB.git
@@ -98,7 +98,7 @@ If the port is taken:
 
 ## Scope-check honesty note
 
-This lab is a Tester, not a story: it proves what PingFederate actually does — including refusing things. The default runtime is our own demo host; the lab itself makes no claim about which tenant is configured, and every response is the server's real answer (trace redacted of secrets). Every call is real (only the Diagram tab is an illustration): if PingFederate refuses, you see the refusal.
+This lab is a Tester. Real proves what the configured PingFederate actually does — including refusing things; its default runtime is our own demo host. Mock uses the same protocol UI with deterministic, explicitly simulated evidence and no outbound calls. The Diagram tab is an illustration in both modes. Mock accepts only the displayed synthetic credentials (mock-user / mock-password); no real secret is needed. A browser workspace owns one mode; changing mode or Reset clears its parked sign-in, tokens, traces and run records.
 
 ## API
 
@@ -108,6 +108,6 @@ Workspaces: `X-Lab-Workspace` header (rule 13). Every hop returns a redacted tra
 
 ## CI
 
-`.github/workflows/ci.yml` (GitHub-hosted, Node 26 only): tests, build, doctor, conformance, docker compose build + health, forbidden-strings, gitleaks. The conformance job runs `scripts/conformance-ci.sh`, which invokes the vendored gate with `--new --tier=Tester` and waives exactly-and-only rule 19 FAILs (real-PF-only lab, owner decision 2026-11-06 — `docs/rule-19-waiver.md`); any other FAIL fails the job.
+`.github/workflows/ci.yml` (GitHub-hosted, Node 26 only): tests, build, doctor, conformance, docker compose build + health, forbidden-strings, gitleaks. The conformance job runs `scripts/conformance-ci.sh`, invoking the vendored gate with `--new --tier=Tester`; the real-only rule-19 waiver no longer applies, so any FAIL fails the job.
 
 The conformance gate is a vendored copy of demo-kit-base's `scripts/conformance.mjs` (demo-kit-base has not shipped it to demo repos yet): `server/test/demo-kit-conformance.mjs`. Refresh it by byte-copying from demo-kit-base main and updating the version-note header — never edit the vendored file in place.

@@ -32,7 +32,7 @@ vi.mock("../diagram-kit/animation/ArrowAnimation.jsx", async (load) => {
   return { ...actual, default: (props) => { anim.last = props; return <actual.default {...props} />; } };
 });
 import { fireEvent, screen } from "@testing-library/react";
-import TopologyView, { clearLayoutCache } from "./TopologyView";
+import TopologyView, { clearLayoutCache, compactConsoleLayout, compactSuppliedGraph, fitConsoleRoutes, routeArrows, routeViewport } from "./TopologyView";
 import FlowView, { useContainerFit } from "./FlowView";
 
 const H = (n, from, to, extra = {}) => ({ n, from, to, title: `Step ${n}`, kind: "call", verdict: "ok", mock: true, ...extra });
@@ -42,10 +42,226 @@ const motion = (reduce) => vi.stubGlobal("matchMedia", (q) => ({ matches: phoneV
 const flush = async () => { await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); }); };
 const landElk = async () => { await flush(); const go = elk.pending.splice(0); go.forEach((f) => f()); await flush(); await act(async () => { await new Promise((r) => setTimeout(r, 40)); }); };
 const pos = () => Object.fromEntries(rf.last.nodes.map((n) => [n.id, n.position]));
+const PHONE_CAPTIONS = { bff: "Confidential client", agent: "AI agent", mcp: "Runs the tool" };
+const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth") || { configurable: true, get: () => 0 };
+const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight") || { configurable: true, get: () => 0 };
 const elkPlaced = () => Object.values(pos()).every((p) => p.x >= 1000);
 
 beforeEach(() => { clearLayoutCache(); rf.fit.length = 0; rf.last = null; rf.viewport = { x: 0, y: 0, zoom: 1 }; elk.pending.length = 0; elk.calls = 0; elk.fail = false; phoneViewport = false; motion(false); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidth);
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+});
+
+it("the permitted phone reflow's fallback keeps every actor contained with at least 10px effective names", async () => {
+  const positions = compactConsoleLayout(["browser", "idp", "bff", "agent", "mcp", "gateway", "authorize"], true, true, false, 320);
+  const boxes = Object.entries(positions).map(([id, p]) => ({ id, x: p.x, y: p.y, width: 100, height: 51 }));
+  const geometry = (x, y, width, height) => ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height });
+  const root = {
+    clientWidth: 320, clientHeight: 200,
+    getBoundingClientRect: () => geometry(0, 0, 320, 200),
+    querySelectorAll(selector) {
+      if (selector === ".react-flow__node, .dk-label") return boxes.map((box) => ({
+        matches: (candidate) => candidate === ".react-flow__node",
+        getBoundingClientRect: () => geometry(box.x, box.y, box.width, box.height),
+      }));
+      if (selector === ".react-flow__edge-path") return [];
+      if (selector === ".react-flow__node .tp-node__name") return [{}];
+      return [];
+    },
+    parentElement: { querySelectorAll: () => [] },
+    closest: () => null,
+    dataset: {},
+  };
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn().mockResolvedValue(true) };
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  try {
+    const fitted = await compactSuppliedGraph(flow, root, { shrink: true, acceptShrink: true });
+    expect(fitted).toBe(true);
+    const { x, y, zoom } = flow.setViewport.mock.calls.at(-1)[0];
+    expect(zoom, JSON.stringify(flow.setViewport.mock.calls)).toBeGreaterThanOrEqual(10 / 13);
+    for (const box of boxes) {
+      expect(x + box.x * zoom).toBeGreaterThanOrEqual(0);
+      expect(x + (box.x + box.width) * zoom).toBeLessThanOrEqual(320);
+      expect(y + box.y * zoom).toBeGreaterThanOrEqual(0);
+      expect(y + (box.y + box.height) * zoom).toBeLessThanOrEqual(200);
+    }
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("an initial supplied-phone fit never succeeds with a painted route clipped", async () => {
+  const nodes = [{ x: 0, y: 0, width: 100, height: 50 }, { x: 0, y: 90, width: 100, height: 50 }];
+  const geometry = (x, y, width, height) => ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height });
+  const root = {
+    clientWidth: 320, clientHeight: 200, dataset: {},
+    getBoundingClientRect: () => geometry(0, 0, 320, 200),
+    querySelectorAll(selector) {
+      if (selector === ".react-flow__node, .dk-label") return nodes.map((box) => ({ matches: () => true, getBoundingClientRect: () => geometry(box.x, box.y, box.width, box.height) }));
+      if (selector === ".react-flow__edge-path") return [{ getBBox: () => geometry(0, 20, 300, 240) }];
+      if (selector === ".react-flow__node .tp-node__name") return [{}];
+      return [];
+    },
+    parentElement: { querySelectorAll: () => [] }, closest: () => null,
+  };
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn().mockResolvedValue(true) };
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  const complete = await compactSuppliedGraph(flow, root, { shrink: false, acceptShrink: false });
+  expect(complete).toBe(false);
+  expect(root.dataset.fit).not.toBe("true");
+  // The request to reflow may expose an unsuccessful viewport while React commits;
+  // it must not claim that the actors alone constitute a successful fit.
+  const last = flow.setViewport.mock.calls.at(-1)?.[0];
+  if (last) expect(last.y + 260 * last.zoom).toBeGreaterThan(200);
+});
+
+it("a supplied-graph straight route retains its zero-area SVG geometry", async () => {
+  const nodes = [{ x: 0, y: 50, width: 100, height: 50 }, { x: 0, y: 140, width: 100, height: 50 }];
+  const geometry = (x, y, width, height) => ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height });
+  const route = geometry(0, 120, 500, 0);
+  const fixture = (width) => ({
+    clientWidth: width, clientHeight: 200, dataset: {},
+    getBoundingClientRect: () => geometry(0, 0, width, 200),
+    querySelectorAll(selector) {
+      if (selector === ".react-flow__node, .dk-label") return nodes.map((box) => ({ matches: () => true, getBoundingClientRect: () => geometry(box.x, box.y, box.width, box.height) }));
+      if (selector === ".react-flow__edge-path") return [{ getBBox: () => route }];
+      if (selector === ".react-flow__node .tp-node__name") return [{}, {}];
+      return [];
+    },
+    parentElement: { querySelectorAll: () => [] }, closest: () => null,
+  });
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn().mockResolvedValue(true) };
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  // The compass reserves 56px. At the permitted 0.85 scale this straight route
+  // needs 481px. Dropping its zero-height box would instead fit only actors.
+  const fitted = fixture(481);
+  expect(await compactSuppliedGraph(flow, fitted, { shrink: false, acceptShrink: false })).toBe(true);
+  const viewport = flow.setViewport.mock.calls.at(-1)[0];
+  expect(viewport.zoom).toBe(0.85);
+  expect(viewport.x + (route.x + route.width) * viewport.zoom).toBeLessThanOrEqual(481.01);
+  // The actor-only fallback also fits this wider panel. The narrow case below
+  // isolates the defect: without the route it clips the route's painted end.
+  // At 400px the route cannot fit at the 0.85 floor. It must remain visible
+  // rather than certifying an actor-only viewport that clips its painted end.
+  const narrow = fixture(400);
+  expect(await compactSuppliedGraph(flow, narrow, { shrink: true, acceptShrink: false })).toBe(false);
+  expect(narrow.dataset.fit).not.toBe("true");
+  const provisional = flow.setViewport.mock.calls.at(-1)[0];
+  expect(provisional.x + (route.x + route.width) * provisional.zoom).toBeLessThanOrEqual(400.01);
+});
+
+it("a completed zero-area adjacent path does not strand the generic Console fit", async () => {
+  const root = document.createElement("div");
+  Object.defineProperties(root, { clientWidth: { value: 320 }, clientHeight: { value: 200 } });
+  root.innerHTML = '<svg><path class="react-flow__edge-path" /></svg><div class="react-flow__node"></div><div class="dk-label"></div>';
+  document.body.append(root);
+  const box = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, x: left, y: top, width, height });
+  // An adjacent straight edge can be a point. Ordinary actor fitting misses its
+  // remote route endpoint; the completed path's geometry must still participate.
+  root.querySelector("path").getBBox = vi.fn().mockReturnValue({ x: 400, y: 80, width: 0, height: 0 });
+  root.querySelector(".react-flow__node").getBoundingClientRect = () => box(0, 80, 100, 50);
+  root.querySelector(".dk-label").getBoundingClientRect = () => box(100, 80, 10, 16);
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element?.classList?.contains("tp-node__name") || element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn().mockResolvedValue(true) };
+  try {
+    const initial = routeViewport(flow, root, [], { minZoom: 10 / 13, acceptShrink: true, padding: 0 }).viewport;
+    const clipped = [...root.querySelectorAll(".react-flow__node, .dk-label")].map((node) => node.getBoundingClientRect()).concat([{ left: 400, right: 400, top: 80, bottom: 80 }]).some((bounds) => {
+      return initial.y + bounds.bottom * initial.zoom > 200.01 || initial.x + bounds.right * initial.zoom > 320.01;
+    });
+    expect(clipped, JSON.stringify({ initial })).toBe(true);
+    const complete = await fitConsoleRoutes(flow, root, { expectedPaths: 1, minZoom: 10 / 13, acceptShrink: true, padding: 0 });
+    expect(complete).toBe(true);
+    expect(flow.setViewport).toHaveBeenCalledTimes(1);
+    const { x, y, zoom } = flow.setViewport.mock.calls[0][0];
+    expect(zoom).toBeLessThan(initial.zoom);
+    expect(zoom).toBeGreaterThanOrEqual(10 / 13);
+    for (const bounds of [...root.querySelectorAll(".react-flow__node, .dk-label")].map((node) => node.getBoundingClientRect()).concat([{ left: 400, right: 400, top: 80, bottom: 80 }])) {
+      expect(x + bounds.left * zoom).toBeGreaterThanOrEqual(-0.01);
+      expect(x + bounds.right * zoom).toBeLessThanOrEqual(320.01);
+      expect(y + bounds.top * zoom).toBeGreaterThanOrEqual(-0.01);
+      expect(y + bounds.bottom * zoom).toBeLessThanOrEqual(200.01);
+    }
+  } finally {
+    root.remove();
+    vi.restoreAllMocks();
+  }
+});
+
+it("the permitted supplied-phone shrink honors the actor font floor, not the old five-percent padding", async () => {
+  const geometry = (x, y, width, height) => ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height });
+  // Complete seven-actor graph at the 10px floor; the overlay prevents a readable placement.
+  const nodes = [{ x: 0, y: 0, width: 100, height: 50 }, { x: 0, y: 66, width: 100, height: 50 }, { x: 0, y: 132, width: 100, height: 51.5 }];
+  const routes = [{ x: 0, y: -4, width: 300, height: 187.5 }, { x: 0, y: 60, width: 100, height: 44 }];
+  const root = {
+    clientWidth: 320, clientHeight: 200,
+    getBoundingClientRect: () => geometry(0, 0, 320, 200),
+    querySelectorAll(selector) {
+      if (selector === ".react-flow__node, .dk-label") return nodes.map((box) => ({ matches: () => true, getBoundingClientRect: () => geometry(box.x, box.y, box.width, box.height) }));
+      if (selector === ".react-flow__edge-path") return routes.map((box) => ({ getBBox: () => box }));
+      if (selector === ".react-flow__node .tp-node__name") return [{}];
+      return [];
+    },
+    parentElement: { querySelectorAll: () => [{ getBoundingClientRect: () => geometry(0, 0, 320, 200) }] },
+    closest: () => null,
+    dataset: {},
+  };
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn().mockResolvedValue(true) };
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  try {
+    const complete = await compactSuppliedGraph(flow, root, { shrink: true, acceptShrink: true });
+    expect(complete).toBe(true);
+    const { x, y, zoom } = flow.setViewport.mock.calls.at(-1)[0];
+    expect(zoom).toBeGreaterThanOrEqual(10 / 13);
+    for (const box of [...nodes, ...routes]) {
+      expect(x + box.x * zoom).toBeGreaterThanOrEqual(-1);
+      expect(x + (box.x + box.width) * zoom).toBeLessThanOrEqual(321);
+      expect(y + box.y * zoom).toBeGreaterThanOrEqual(-1);
+      expect(y + (box.y + box.height) * zoom).toBeLessThanOrEqual(201);
+    }
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("the generic Console phone fallback contains every actor and route without shrinking names below 10px", () => {
+  const positions = compactConsoleLayout(["browser", "idp", "bff", "gateway", "authorize", "mcp", "agent"], true, true, false, 320);
+  const tallIds = new Set(["idp", "bff", "gateway", "authorize"]);
+  const boxes = Object.entries(positions).map(([id, p]) => ({ x: p.x, y: p.y, width: 100, height: tallIds.has(id) ? 66 : 49.5, actor: true }));
+  // One floating-point acceptance tolerance below the 10px floor used to count as success.
+  const routes = [{ x: 0, y: 0, width: 300, height: 200 / (10 / 13 - 0.000005) }];
+  const root = {
+    clientWidth: 320, clientHeight: 200,
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    closest: () => null,
+    querySelectorAll(selector) {
+      if (selector === ".react-flow__node .tp-node__name") return [{}];
+      return boxes.map((box) => ({ getBoundingClientRect: () => ({ left: box.x, top: box.y, width: box.width, height: box.height }) }));
+    },
+  };
+  const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }) };
+  const computedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => element && !element.nodeType ? { fontSize: "13px" } : computedStyle(element));
+  try {
+    const { viewport, fits } = routeViewport(flow, root, routes, {
+      minZoom: 10 / 13,
+      acceptShrink: true,
+    });
+    expect(fits, 'an unfittable graph must request reflow, not certify sub-10px names').toBe(false);
+    expect(viewport.zoom).toBeGreaterThanOrEqual(10 / 13);
+    for (const box of boxes) {
+      expect(viewport.x + box.x * viewport.zoom).toBeGreaterThanOrEqual(-1);
+      expect(viewport.x + (box.x + box.width) * viewport.zoom).toBeLessThanOrEqual(321);
+      expect(viewport.y + box.y * viewport.zoom).toBeGreaterThanOrEqual(-1);
+      expect(viewport.y + (box.y + box.height) * viewport.zoom).toBeLessThanOrEqual(201);
+    }
+  } finally { vi.restoreAllMocks(); }
+});
 
 describe("Topology", () => {
   it("loads ELK lazily: no static import in TopologyView or EvidenceColumn", () => {
@@ -91,31 +307,39 @@ describe("Topology", () => {
 
   it("reflows only after a measured supplied phone fit fails, preserving edge identity and explicit Reset", async () => {
     phoneViewport = true;
-    class MeasuredResize { constructor(callback) { this.callback = callback; } observe(element) { this.callback([{ target: element, contentRect: { width: 313, height: 360 } }]); } unobserve() {} disconnect() {} }
+    class MeasuredResize { constructor(callback) { this.callback = callback; } observe(element) { this.callback([{ target: element, contentRect: { width: 313, height: 200 } }]); } unobserve() {} disconnect() {} }
     vi.stubGlobal("ResizeObserver", MeasuredResize);
     const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
-      if (this.classList.contains("tp-canvas")) return { left: 0, top: 0, x: 0, y: 0, width: 313, height: 360, right: 313, bottom: 360, toJSON() {} };
+      if (this.classList.contains("tp-canvas")) return { left: 0, top: 0, x: 0, y: 0, width: 313, height: 200, right: 313, bottom: 200, toJSON() {} };
       const node = this.closest?.(".react-flow__node") || (this.classList.contains("react-flow__node") ? this : null);
       if (node) {
         const actor = node.getAttribute("data-id");
         const p = rf.last?.nodes.find((n) => n.id === actor)?.position || { x: 0, y: 0 };
-        const rect = { left: rf.viewport.x + p.x * rf.viewport.zoom, top: rf.viewport.y + p.y * rf.viewport.zoom, width: 150 * rf.viewport.zoom, height: 87 * rf.viewport.zoom };
-        return { ...rect, x: rect.left, y: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height, toJSON() {} };
+        const rect = { x: rf.viewport.x + p.x * rf.viewport.zoom, y: rf.viewport.y + p.y * rf.viewport.zoom, width: 100 * rf.viewport.zoom, height: 49.5 * rf.viewport.zoom };
+        return { ...rect, left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, toJSON() {} };
       }
       return { left: 0, top: 0, x: 0, y: 0, width: 0, height: 0, right: 0, bottom: 0, toJSON() {} };
     });
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return this.classList.contains("tp-canvas") ? 313 : 0; } });
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.classList.contains("tp-canvas") ? 360 : 0; } });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.classList.contains("tp-canvas") ? 200 : 0; } });
     const widths = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     const heights = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
     const computedStyle = window.getComputedStyle;
-    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { const style = computedStyle.apply(this, args); if (!args[0]?.classList.contains("tp-node__name")) return style; return new Proxy(style, { get(target, property) { return property === "fontSize" ? "12px" : target[property]; } }); });
+    vi.spyOn(window, "getComputedStyle").mockImplementation(function (...args) { const style = computedStyle.apply(this, args); if (!args[0]?.classList.contains("tp-node__name")) return style; return { getPropertyValue: (property) => property === "font-size" ? "12px" : style.getPropertyValue(property), fontSize: "12px" }; });
     const wide = [{ id: "app", x: 0, y: 220 }, { id: "as1", x: 520, y: 0 }, { id: "as2", x: 520, y: 440 }, { id: "mcp", x: 1040, y: 440 }];
     const graph = { nodes: wide, edges: [{ id: "request", source: "app", target: "as1", label: "Password grant", sourceHandle: "s-l", targetHandle: "t-r", sag: 77 }] };
     const onSelect = vi.fn();
     const shown = [];
     const rendered = render(<TopologyView graph={graph} hops={[]} shown={shown} futureEdges fitRoutes runKey="phone-supplied" onSelect={onSelect} />);
-    await waitFor(() => expect(pos()).toEqual({ app: { x: 0, y: 0 }, as1: { x: 163, y: 0 }, as2: { x: 163, y: 108 }, mcp: { x: 0, y: 108 } }));
+    await waitFor(() => expect(pos()).toEqual({ app: { x: 0, y: 0 }, as1: { x: 163, y: 0 }, as2: { x: 163, y: 90 }, mcp: { x: 0, y: 90 } }));
+    // The compact positions precede the ResizeObserver's second frame. Wait for
+    // that painted transaction, rather than sampling the old 1:1 viewport.
+    await act(async () => {
+      for (let frame = 0; frame < 60 && document.querySelector(".tp-canvas")?.dataset.fit !== "true"; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    });
+    await waitFor(() => expect(rf.viewport.zoom).toBeGreaterThanOrEqual(10 / 13));
     await waitFor(() => expect(document.querySelector(".tp-canvas")?.dataset.fit).toBe("true"));
     expect(rf.last.edges.map((edge) => edge.id)).toEqual(["request"]);
     expect(rf.last.edges[0]).toMatchObject({ sourceHandle: "s-l", targetHandle: "t-r", data: { sag: 77 } });
@@ -191,6 +415,21 @@ describe("Topology", () => {
     geometry.mockRestore();
     Object.defineProperty(HTMLElement.prototype, "clientWidth", widths);
     Object.defineProperty(HTMLElement.prototype, "clientHeight", heights);
+  });
+
+  it("keeps supplied actor captions while measured labels place all eight routes on a phone", async () => {
+    phoneViewport = true;
+    const graph = {
+      nodes: ["browser", "idp", "bff", "agent", "mcp"].map((id, x) => ({ id, label: id, x: x * 240, y: 0, sub: `Long supplied ${id} description` })),
+      edges: Array.from({ length: 8 }, (_, i) => ({ id: `request-${i}`, source: "browser", target: "bff", label: `Request ${i}` })),
+    };
+    render(<TopologyView graph={graph} hops={[]} shown={[]} futureEdges fitRoutes runKey="phone-captions" />);
+    await waitFor(() => expect(document.querySelector(".tp-canvas")).toHaveAttribute("data-phone-grid", "3"));
+    for (const id of ["bff", "agent", "mcp"]) {
+      await waitFor(() => expect(document.querySelector(`[data-testid="tp-node-${id}"] .tp-node__sub`)).toHaveTextContent(PHONE_CAPTIONS[id]));
+    }
+    expect(rf.last.edges.filter((edge) => edge.type === "arrow")).toHaveLength(8);
+    for (const edge of rf.last.edges) expect(edge.label).toBeUndefined();
   });
 
   it("draws only revealed arrows, lights exactly one while nothing is selected, and colours refused and held arrows", async () => {
@@ -293,7 +532,7 @@ describe("Topology", () => {
 });
 
 describe("refits", () => {
-  it("the first observed canvas is fitted, including an actor-only supplied graph", () => {
+  it("the first observed canvas is fitted, including an actor-only supplied graph", async () => {
     vi.stubGlobal("ResizeObserver", class { constructor(cb) { this.cb = cb; } observe() { this.cb([{ contentRect: { width: 305, height: 200 } }]); } unobserve() {} disconnect() {} });
     const fit = vi.fn();
     function Probe() {
@@ -301,11 +540,11 @@ describe("refits", () => {
       return <div ref={(el) => { ref.current = el; if (el) { Object.defineProperty(el, "clientWidth", { value: 305 }); Object.defineProperty(el, "clientHeight", { value: 200 }); } }} />;
     }
     render(<Probe />);
-    expect(fit).toHaveBeenCalledOnce();
+    await waitFor(() => expect(fit).toHaveBeenCalledOnce());
     expect(fit.mock.calls[0][0]).toMatchObject({ maxZoom: 1, duration: 0 });
   });
 
-  it("the refit on resize, fold or full screen (useContainerFit) stays at 1:1", () => {
+  it("the refit on resize, fold or full screen (useContainerFit) stays at 1:1", async () => {
     let observed = null;
     vi.stubGlobal("ResizeObserver", class { constructor(cb) { observed = cb; } observe() {} unobserve() {} disconnect() {} });
     const fit = vi.fn();
@@ -315,9 +554,10 @@ describe("refits", () => {
       return <div ref={(el) => { ref.current = el; if (el && !set.current) { set.current = true; Object.defineProperty(el, "clientWidth", { value: 300 }); Object.defineProperty(el, "clientHeight", { value: 200 }); } }} />;
     }
     render(<Probe />);
-    observed([{ contentRect: { width: 300, height: 200 } }]);
-    observed([{ contentRect: { width: 600, height: 200 } }]);
-    expect(fit).toHaveBeenCalledTimes(2);
+    await act(async () => { observed([{ contentRect: { width: 300, height: 200 } }]); });
+    await waitFor(() => expect(fit).toHaveBeenCalledOnce());
+    await act(async () => { observed([{ contentRect: { width: 600, height: 200 } }]); });
+    await waitFor(() => expect(fit).toHaveBeenCalledTimes(2));
     expect(fit.mock.calls[1][0].maxZoom).toBe(1);
   });
 
@@ -376,6 +616,30 @@ describe("Topology round 2 (mock v2 acceptance)", () => {
   it("the light-theme lane strokes apply under the Topology canvas too (3:1 on white)", () => {
     const ev = fs.readFileSync(path.join(process.cwd(), "src", "evidence", "evidence.css"), "utf8").replace(/\s+/g, " ");
     expect(ev).toMatch(/\.sq, \.rl2, \.rl2-strip, \.tp-canvas(?:, \.flow)? \{ --sq-stroke-/);
+  });
+
+  it("adjacent vertical Console actors use their clear corridor, while replies keep their distinct detour", () => {
+    const positions = {
+      browser: { x: 0, y: 0 }, idp: { x: 100, y: 0 }, bff: { x: 200, y: 0 },
+      gateway: { x: 0, y: 96 }, authorize: { x: 100, y: 96 }, mcp: { x: 200, y: 96 },
+    };
+    const steps = [H(1, "browser", "gateway"), H(2, "idp", "authorize"), H(3, "gateway", "browser")];
+    const routes = routeArrows(steps, positions, { width: 100, height: 56 }, true);
+    expect(routes[0]).toMatchObject({ s: "b", t: "t", straight: true });
+    expect(routes[1]).toMatchObject({ s: "b", t: "t", straight: true });
+    expect(routes[2]).toMatchObject({ s: "l", t: "l" });
+    expect(routes[2].straight).not.toBe(true);
+    // An unrelated desktop actor in the corridor must still force a detour.
+    expect(routeArrows([steps[0]], { ...positions, authorize: { x: 0, y: 48 } }, { width: 100, height: 56 }, true)[0].straight).not.toBe(true);
+    // The middle actor forces this short skipped-column route outside the top
+    // row; its compact arc must leave the 200px panel at the readable floor.
+    expect(routeArrows([H(1, "gateway", "mcp")], positions, { width: 100, height: 56 }, true, true)[0].sag).toBe(4);
+    expect(routeArrows([H(1, "browser", "gateway")], { browser: { x: 50, y: 0 }, gateway: { x: 50, y: 96 }, bff: { x: 50, y: 48 } }, { width: 100, height: 56 }, true, true)[0].sag).toBe(4);
+    // An ordinary compact Console is not the fixed three-column phone: retain
+    // the established clearance above its taller cards and between detours.
+    const desktop = routeArrows([H(1, "browser", "mcp"), H(2, "browser", "mcp")], positions, { width: 150, height: 88.5 }, true, false);
+    expect(desktop[0].sag).toBe(44);
+    expect(desktop[1].sag).toBe(74);
   });
 
   it("an arrow that would pass behind a box arcs over the row; a reply arcs under; a repeated arrow takes its own arc", async () => {
