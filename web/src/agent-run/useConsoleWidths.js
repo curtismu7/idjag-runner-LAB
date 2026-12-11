@@ -232,10 +232,15 @@ export function useDiagramHeight(labId) {
   const [height, setHeight] = useState(() => {
     try { const value = Number(localStorage.getItem(key)); return value >= 160 && value <= 720 ? value : initial; } catch { return initial; }
   });
+  const custom = useRef(null);
+  if (custom.current === null) {
+    try { const value = Number(localStorage.getItem(key)); custom.current = value >= 160 && value <= 720; } catch { custom.current = false; }
+  }
   const stopDrag = useRef(() => {});
   useEffect(() => () => stopDrag.current(), []);
   const resize = (next) => {
     const value = Math.max(160, Math.min(720, Math.round(next)));
+    custom.current = true;
     setHeight(value);
     try { localStorage.setItem(key, String(value)); } catch { /* page only */ }
   };
@@ -263,9 +268,17 @@ export function useDiagramHeight(labId) {
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
   };
+  // Automatic desktop growth is page-local, not a saved preference. An explicit
+  // height wins on ordinary resizes; only the Fit View control can grow it again.
+  const fit = (next, force = false) => {
+    if (phone || (custom.current && !force)) return null;
+    const fitted = Math.max(height, Math.min(720, Math.ceil(next)));
+    setHeight(fitted);
+    return fitted;
+  };
   // Dragged past the default, the graph grows with the canvas, up to 2x.
   const maxZoom = Math.min(2, Math.max(1, height / initial));
-  return { height, maxZoom, onKeyDown, onPointerDown };
+  return { height, fit, maxZoom, onKeyDown, onPointerDown };
 }
 
 // The room between the top of the Console grid and the bottom of the page (44px: the padding below the grid).

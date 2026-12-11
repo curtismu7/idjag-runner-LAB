@@ -1,14 +1,27 @@
 const WORKSPACE_HEADER = 'X-Lab-Workspace';
 
 function workspaceId() {
-  // Per-tab workspace: each browser tab gets its own server-side session state, so
-  // two tabs never share tokens. Kept in sessionStorage (per tab), never localStorage.
+  // A newly opened/duplicated browser context has an empty window.name but may
+  // inherit sessionStorage. Its name and storage survive reload/navigation.
+  // Prefer a valid stored legacy id once, then bind this context to its name.
+  const key = 'idjag_workspace';
+  const prefix = 'idjag-workspace:';
+  const rawNamed = window.name.startsWith(prefix) ? window.name.slice(prefix.length) : null;
+  const named = /^[a-z0-9][a-z0-9-]{0,31}$/.test(rawNamed || '') ? rawNamed : null;
   let id = null;
-  try { id = sessionStorage.getItem('idjag_workspace'); } catch { /* storage unavailable */ }
-  if (!id || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) {
-    id = `tab-${Math.random().toString(36).slice(2, 10)}`;
-    try { sessionStorage.setItem('idjag_workspace', id); } catch { /* ignore */ }
-  }
+  let established = false;
+  try {
+    id = sessionStorage.getItem(key);
+    established = sessionStorage.getItem('idjag_workspace_named') === '1';
+  } catch { /* storage unavailable */ }
+  if (!named && established) id = null; // a new context with copied storage
+  if (named) id = named;
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id || '')) id = `tab-${Math.random().toString(36).slice(2, 10)}`;
+  window.name = `${prefix}${id}`;
+  try {
+    sessionStorage.setItem(key, id);
+    sessionStorage.setItem('idjag_workspace_named', '1');
+  } catch { /* ignore */ }
   return id;
 }
 

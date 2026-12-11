@@ -1,3 +1,4 @@
+import { StrictMode, useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import EvidenceColumn from "./EvidenceColumn";
@@ -13,6 +14,20 @@ describe("EvidenceColumn final UI wiring", () => {
     fireEvent.click(screen.getByTestId("evtab-flow"));
     expect(screen.getByTestId("flow-view")).toBeTruthy();
     expect(screen.getByLabelText("Flow step rail")).toBeTruthy();
+  });
+  it("publishes the Run record preference only after the button settles its own value", () => {
+    localStorage.clear();
+    const onRecordVisible = vi.fn();
+    render(<EvidenceColumn {...base} labId="record-test" onRecordVisible={onRecordVisible} />);
+    fireEvent.click(screen.getByTestId("toggle-run-record"));
+    expect(screen.getByTestId("toggle-run-record")).toHaveAttribute("aria-pressed", "true");
+    expect(onRecordVisible).toHaveBeenCalledExactlyOnceWith(true);
+    expect(localStorage.getItem("cal.ev.record:record-test")).toBe("on");
+    expect(onRecordVisible).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("toggle-run-record"));
+    expect(screen.getByTestId("toggle-run-record")).toHaveAttribute("aria-pressed", "false");
+    expect(onRecordVisible).toHaveBeenNthCalledWith(2, false);
+    expect(localStorage.getItem("cal.ev.record:record-test")).toBe("off");
   });
   it("announces the verdict in an always-mounted status and uses a keyed banner", () => {
     const { rerender } = render(<EvidenceColumn {...base} decision={null} />);

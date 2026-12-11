@@ -69,7 +69,7 @@ const STARTER = {
 export default function EvidenceColumn({
   hops, shown, selected, onSelect, onCloseDetail, decision, started, views = ALL, graph, tokenKinds, view, onView, defaultView = "sequence",
   viewContent = {}, JsonView, expectAct, count, headerExtra, lead, replace, hint, working, onReplay, saveTurns, holds = "pause", starterCast = STARTER_CAST, onSkip, noViewText, children, real = false,
-  runKey = "", flowControls = true, stale = false, active = true, onCallChange, labId: ownLabId,
+  runKey = "", flowControls = true, stale = false, active = true, onCallChange, labId: ownLabId, onRecordVisible,
 }) {
   const root = useRef(null);
   const panel = useRef(null);
@@ -82,7 +82,9 @@ export default function EvidenceColumn({
   const labId = ownLabId ?? fold.labId;
   const recordKey = labPrefKey("cal.ev.record", labId);
   const [record, setRecord] = useState(() => readPref(recordKey, (v) => v === "on" || v === "off", "off") === "on");
-  const toggleRecord = () => setRecord((v) => { writePref(recordKey, v ? "off" : "on"); return !v; });
+  // Optional lab destinations observe the value settled by this click, rather than racing
+  // a delegated window listener or writing the preference a second time.
+  const toggleRecord = () => { const next = !record; writePref(recordKey, next ? "on" : "off"); setRecord(next); onRecordVisible?.(next); };
   const answer = () => { setFull(null); fold.onAnswer?.(); };
   useEffect(() => { if (!active) setFull(null); }, [active]);
   const toolCall = shownTool(shown);

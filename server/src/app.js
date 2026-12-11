@@ -5,6 +5,7 @@ import express from 'express';
 import { createPfClient, LabError, ID_JAG_TOKEN_TYPE, JWT_BEARER_GRANT, SUBJECT_TYPES } from './pfClient.js';
 import { createOutbound } from './outbound.js';
 import { createNetguard } from './netguard.js';
+import { createMockPf, MOCK_CLIENTS } from './mockPf.js';
 import { createSessions, validWorkspace, DEFAULT_WORKSPACE } from './session.js';
 import { createSettings, SettingsError, validateRuntimeUrl, DEFAULT_RUNTIME_URL } from './settings.js';
 import { newTraceId, tokenView, safeBody } from './trace.js';
@@ -32,7 +33,7 @@ const GUIDE_CSP = csp({ styleSrc: "'self' 'unsafe-inline'", frameAncestors: "'se
 // Every error is JSON with a fixed code; LabError adds a page-ready message and, when PingFederate was already
 // called, the redacted trace up to the failure. No stack, path or secret ever reaches the client.
 export function beginRun(req, name) {
-  const runHandle = req.session.evidence.begin(req.session.workspace, name);
+  const runHandle = req.session.evidence.begin(req.session.workspace, name, req.session.mode === 'mock' ? 'mock' : 'real');
   if (!runHandle) throw new LabError('active_run_limit', 'Too many recent actions are still in progress; wait for one to finish before starting another', 429);
   req.res.locals.runAllocated = true;
   return runHandle;
@@ -98,7 +99,8 @@ const requireFields = (body, names) => {
   for (const n of names) if (!str(body?.[n])) throw new LabError('missing_field', `${n} is required`, 400);
 };
 
-export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, webDist = DEFAULT_WEB_DIST, env = process.env, defaultRuntimeUrl = DEFAULT_RUNTIME_URL } = {}) {
+export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, webDist = DEFAULT_WEB_DIST, env = process.env, defaultRuntimeUrl = DEFAULT_RUNTIME_URL, mockFactory = createMockPf, sessionStore = null } = {}) {
+  const realFetch = fetchImpl;
   let currentSessions;
   // Capture admission even if this first request's cookie has not reached a concurrent Reset yet.
   // Reset advances the workspace epoch; older actions cannot publish or restore session state.
@@ -107,25 +109,65 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       throw new LabError('session_reset', 'This action belongs to a session that was reset; start the action again', 409);
     }
   }
+  const mockStates = new Map();
   function current(fn) {
     return async (req) => {
       ensureCurrent(req);
+      req.pf = protocolFor(req);
+      req.outbound = outboundFor(req);
       const body = await fn(req);
       ensureCurrent(req);
       return body;
     };
   }
-  const settings = createSettings({ defaultRuntimeUrl });
-  const netguard = createNetguard({ getAllowedOrigin: () => { try { return new URL(settings.runtimeUrl()); } catch { return null; } }, realFetch: fetchImpl });
-  const outbound = createOutbound({ getAllowedOrigin: () => { try { return new URL(settings.runtimeUrl()); } catch { return null; } }, fetchImpl: netguard.fetchImpl });
-  const pf = createPfClient({ outbound, settings, now });
+  const netguard = createNetguard({ getAllowedOrigin: () => { try { return new URL(defaultRuntimeUrl); } catch { return null; } }, realFetch });
+  const realStates = new Map();
+  function realStateFor(req) {
+    const { workspace } = req.session;
+    if (!realStates.has(workspace)) {
+      const settings = createSettings({ defaultRuntimeUrl });
+      const allowedOrigin = () => { try { return new URL(settings.runtimeUrl()); } catch { return null; } };
+      // Each workspace owns its allowed origin and discovery cache, so a parked
+      // flow cannot move to a runtime configured by another workspace.
+      const workspaceGuard = createNetguard({ getAllowedOrigin: allowedOrigin, realFetch });
+      const outbound = createOutbound({ getAllowedOrigin: allowedOrigin, fetchImpl: workspaceGuard.fetchImpl });
+      realStates.set(workspace, { settings, outbound, peer: createPfClient({ outbound, settings, now }), netguard: workspaceGuard });
+      if (realStates.size > 200) realStates.delete(realStates.keys().next().value);
+    }
+    return realStates.get(workspace);
+  }
+  function settingsFor(req) { return realStateFor(req).settings; }
+  function mockStateFor(req) {
+    const key = `${req.session.workspace}|${req.sessionCapture?.epoch ?? currentSessions.epochFor(req.session.workspace)}`;
+    if (!mockStates.has(key)) {
+      for (const [oldKey, state] of mockStates) if (state.workspace === req.session.workspace && oldKey !== key) mockStates.delete(oldKey);
+      const { outbound: mockOutbound, settings: mockSettings } = mockFactory();
+      mockStates.set(key, { workspace: req.session.workspace, peer: createPfClient({ outbound: mockOutbound, settings: mockSettings, now: () => 0 }), outbound: mockOutbound });
+      if (mockStates.size > 200) mockStates.delete(mockStates.keys().next().value);
+    }
+    return mockStates.get(key);
+  }
+  const protocolFor = (req) => isMock(req) ? mockStateFor(req).peer : realStateFor(req).peer;
+  const outboundFor = (req) => isMock(req) ? mockStateFor(req).outbound : realStateFor(req).outbound;
+  const isMock = (req) => req.session.mode === 'mock';
   const addresses = labAddresses({ port, env });
-  const sessions = createSessions({ now, secure: addresses.scheme === 'https' });
+  const sessions = sessionStore || createSessions({ now, secure: addresses.scheme === 'https' });
   currentSessions = sessions;
 
   const app = express();
   app.locals.currentSession = (capture) => sessions.isCurrent(capture);
-  app.locals.netguard = netguard;
+  app.locals.netguard = {
+    selfTestFor: (workspace) => realStates.get(workspace)?.netguard.selfTest(),
+    selfTest: async () => {
+      const results = await Promise.all([netguard, ...[...realStates.values()].map((state) => state.netguard)].map((guard) => guard.selfTest()));
+      return { ok: results.every((result) => result.ok), checks: results.flatMap((result) => result.checks) };
+    },
+    stats: () => [netguard, ...[...realStates.values()].map((state) => state.netguard)].map((guard) => guard.stats()).reduce((sum, value) => ({
+      allowedCalls: sum.allowedCalls + value.allowedCalls,
+      refused: sum.refused + value.refused,
+      realAttempts: sum.realAttempts + value.realAttempts,
+    }), { allowedCalls: 0, refused: 0, realAttempts: 0 }),
+  };
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     const guide = req.path === GUIDE_PATH;
@@ -183,20 +225,30 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
 
   app.get('/api/info', wrap((req) => ({
     demo: DEMO,
-    runtimeUrl: settings.runtimeUrl(),
+    runtimeUrl: settingsFor(req).runtimeUrl(),
     defaultRuntimeUrl,
     workspace: req.session.workspace,
     mode: 'live',
+    source: req.session.mode,
+    realAvailable: true,
   })));
+
+  app.post('/api/mode', wrap((req) => {
+    const source = req.body?.source;
+    if (!['mock', 'real'].includes(source) || Object.keys(req.body || {}).length !== 1) throw new LabError('invalid_mode', 'source must be exactly mock or real', 400);
+    sessions.setMode(req.session.workspace, source, req.session);
+    return { source };
+  }));
 
   // The runtime URL is the only saved setting; client secrets are per-request and per-session, write-only.
   app.post('/api/settings', wrap(current((req) => {
     const runtimeUrl = validateRuntimeUrl(str(req.body?.runtimeUrl));
-    settings.setRuntimeUrl(runtimeUrl);
-    pf.clearCache();
+    const state = realStateFor(req);
+    state.settings.setRuntimeUrl(runtimeUrl);
+    state.peer.clearCache();
     return { runtimeUrl };
   })));
-  app.get('/api/settings', wrap(() => settings.publicView()));
+  app.get('/api/settings', wrap((req) => settingsFor(req).publicView()));
 
   // Act 1: the pi.flow sign-in (rule 16), then the refresh grant (which returns the ID token).
   // Phase 1 (no flowId): open the authorize flow (response_mode=pi.flow, PKCE S256) and return its id —
@@ -204,8 +256,8 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   // in session memory so the submit phase and Act 4's wrong-scope probe use exactly what was opened.
   app.post('/api/flow/act1', wrap(current(async (req) => {
     const body = req.body || {};
-    const act1ClientId = str(body.clientId) || 'idjag-ac-client';
-    const act1Secret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[act1ClientId] || '';
+    const act1ClientId = isMock(req) ? 'mock-auth-client' : str(body.clientId) || 'idjag-ac-client';
+    const act1Secret = isMock(req) ? MOCK_CLIENTS[act1ClientId] || '' : str(body.clientSecret) || DEMO_CLIENT_SECRETS[act1ClientId] || '';
     if (act1Secret) req.session.secrets.act1 = act1Secret;
     const traceId = newTraceId();
     const scope = str(body.scope) || 'openid chat.read chat.history';
@@ -213,11 +265,12 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     // The handle lives outside the browser fields, cannot be supplied by a caller, and is reset with the session.
     if (!str(body.flowId)) {
       const runHandle = req.res.locals.runHandle = beginRun(req, 'act1');
-      const started = await pf.piFlowStart({ scope, clientId: act1ClientId, clientSecret: act1Secret, traceId });
+      const started = await req.pf.piFlowStart({ scope, clientId: act1ClientId, clientSecret: act1Secret, traceId });
+      ensureCurrent(req);
       if (!started.result.ok || !started.flowId) {
         throw new LabError('act1_start_failed', `PingFederate did not open a pi.flow (HTTP ${started.result.status})`, 502, { trace: [started.step] });
       }
-      req.session.piFlow = { flowId: started.flowId, verifier: started.verifier, state: started.state, nonce: started.nonce, scope, jar: started.jar };
+      req.session.piFlow = { flowId: started.flowId, verifier: started.verifier, state: started.state, nonce: started.nonce, scope, jar: started.jar, ...(!isMock(req) ? { runtimeUrl: settingsFor(req).runtimeUrl() } : {}) };
       const startTrace = [started.step];
       req.session.act1StartTrace = startTrace;
       req.session.act1RunHandle = runHandle;
@@ -234,25 +287,32 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const startTrace = req.session.act1StartTrace || [];
     if (!runHandle) throw new LabError('flow_mismatch', 'This sign-in did not open a recorded run; start Act 1 again', 409);
     if (run.flowId !== str(body.flowId)) throw new LabError('flow_mismatch', 'This flow id is not the one this session opened', 409);
-    if (req.session.act1SubmittingFlowId === run.flowId) throw new LabError('act1_in_progress', 'This sign-in is already being submitted; wait for its response', 409);
+    // Never fresh-discover a parked flow at a runtime changed after admission.
+    // This also protects a flow if its bounded workspace client's cache was evicted.
+    if (run.runtimeUrl && settingsFor(req).runtimeUrl() !== run.runtimeUrl) throw new LabError('runtime_changed', 'The PingFederate runtime changed during sign-in; start Act 1 again', 409);
+    if (req.session.act1SubmittingFlowId === run.flowId && req.session.act1SubmittingEpoch === req.sessionCapture?.epoch) throw new LabError('act1_in_progress', 'This sign-in is already being submitted; wait for its response', 409);
+    // A stale response may clean up only its own submission. Mock deliberately reuses mock-flow-1
+    // after Reset, so the flow id alone cannot identify ownership of this in-flight guard.
     req.session.act1SubmittingFlowId = run.flowId;
+    req.session.act1SubmittingEpoch = req.sessionCapture?.epoch;
     let submitted;
     try {
       // Keep the whole credential-and-refresh phase exclusive for this parked flow.
-      submitted = await pf.piFlowSubmit({
+      submitted = await req.pf.piFlowSubmit({
         flowId: str(body.flowId), verifier: run.verifier, state: run.state, nonce: run.nonce,
         username: str(body.username) || 'demouser', password: str(body.password), scope,
         clientId: act1ClientId, clientSecret: act1Secret, traceId, jar: run.jar ?? {},
       });
+      ensureCurrent(req);
       // A refused duplicate must not replace the in-flight attempt's stored credentials.
       if (str(body.password)) req.session.secrets.password = str(body.password);
       if (str(body.username)) req.session.username = str(body.username);
       const trace = submitted.steps || [submitted.step];
       const allTrace = [...startTrace, ...trace];
       if (!submitted.tokens) {
-        // Every no-token outcome finishes this request's handle. Park an unused handle for a retry
-        // before throwing; at capacity the next submission instead obtains admission before PF.
-        if (runHandle === req.session.act1RunHandle) req.session.act1RunHandle = req.session.evidence.begin(req.session.workspace, 'act1');
+        // This failed run is finished below. A retry may admit only after its PF response;
+        // clearing this attempt's own slot cannot replace a newer flow's parked handle.
+        if (runHandle === req.session.act1RunHandle) delete req.session.act1RunHandle;
       }
       if (submitted.badState) throw new LabError('act1_failed', 'The code came back with the wrong state; the lab refuses it', 502, { trace: allTrace });
       if (!submitted.tokens) {
@@ -260,22 +320,42 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
         throw new LabError('act1_failed', `The pi.flow sign-in was refused (HTTP ${submitted.result.status})`, submitted.result.status === 400 ? 401 : 502, { trace: allTrace });
       }
       const tokens = { ...submitted.tokens };
+      // Once the code exchange has completed, this flow cannot be submitted again. Clear only this
+      // attempt's own current flow; an older response must not disturb a newer one.
+      const clearCompletedFlow = () => {
+        if (req.session.piFlow?.flowId === run.flowId && (!req.session.act1RunHandle || req.session.act1RunHandle === runHandle)) {
+          req.session.piFlow = null;
+          delete req.session.act1StartTrace;
+          delete req.session.act1RunHandle;
+        }
+      };
       if (tokens.refresh_token) {
-        const refresh = await pf.refreshGrant({
-          refreshToken: tokens.refresh_token, scope,
-          clientId: act1ClientId, clientSecret: act1Secret, traceId,
-        });
+        let refresh;
+        try {
+          refresh = await req.pf.refreshGrant({
+            refreshToken: tokens.refresh_token, scope,
+            clientId: act1ClientId, clientSecret: act1Secret, traceId,
+          });
+        } catch (error) {
+          clearCompletedFlow();
+          // A transport failure has no refresh hop of its own; preserve the calls that did complete.
+          if (error instanceof LabError) error.extra = { ...error.extra, trace: allTrace };
+          throw error;
+        }
+        ensureCurrent(req);
         trace.push(refresh.step);
         allTrace.push(refresh.step);
-        if (refresh.result.ok && refresh.result.json?.id_token) tokens.id_token = refresh.result.json.id_token;
+        // Act 1 promises an ID token from refresh. Never commit a partial authorization-code result as success.
+        if (!refresh.result.ok || !refresh.result.json?.id_token) {
+          clearCompletedFlow();
+          const reason = refresh.result.ok ? `HTTP ${refresh.result.status} returned no ID token` : `HTTP ${refresh.result.status}`;
+          throw new LabError('act1_refresh_failed', `The refresh grant did not return an ID token (${reason}); start a new Act 1 sign-in`, 502, { trace: allTrace });
+        }
+        tokens.id_token = refresh.result.json.id_token;
       }
-      // A late successful attempt may publish its own captured trace but must not replace a newer flow.
-      if (req.session.piFlow?.flowId === run.flowId && req.session.act1RunHandle === runHandle) {
-        req.session.tokens.act1 = tokens;
-        req.session.piFlow = null;
-        delete req.session.act1StartTrace;
-        delete req.session.act1RunHandle;
-      }
+      // A failed attempt may already have finished its own parked handle; a retry has a fresh handle.
+      if (req.session.piFlow?.flowId === run.flowId && (!req.session.act1RunHandle || req.session.act1RunHandle === runHandle)) req.session.tokens.act1 = tokens;
+      clearCompletedFlow();
       return finishEvidence(req, runHandle, {
         tokens: {
           accessToken: tokenView(tokens.access_token),
@@ -285,7 +365,10 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
         trace,
       }, allTrace);
     } finally {
-      if (req.session.act1SubmittingFlowId === run.flowId) req.session.act1SubmittingFlowId = null;
+      if (req.session.act1SubmittingFlowId === run.flowId && req.session.act1SubmittingEpoch === req.sessionCapture?.epoch) {
+        req.session.act1SubmittingFlowId = null;
+        req.session.act1SubmittingEpoch = undefined;
+      }
     }
   })));
 
@@ -295,8 +378,8 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const runHandle = req.res.locals.runHandle || req.session.evidence.begin(req.session.workspace, 'act2');
     const kind = str(body.subjectKind);
     if (!SUBJECT_TYPES.includes(kind)) throw new LabError('bad_subject_kind', `subjectKind must be one of ${SUBJECT_TYPES.join(', ')}`, 400);
-    const act2ClientId = str(body.clientId) || 'idjag-ac-client';
-    const act2Secret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[act2ClientId] || req.session.secrets.act1 || '';
+    const act2ClientId = isMock(req) ? 'mock-auth-client' : str(body.clientId) || 'idjag-ac-client';
+    const act2Secret = isMock(req) ? MOCK_CLIENTS[act2ClientId] || '' : str(body.clientSecret) || DEMO_CLIENT_SECRETS[act2ClientId] || req.session.secrets.act1 || '';
     if (!act2Secret) throw new LabError('missing_field', 'clientSecret is required (or run Act 1 first to store one)', 400);
     if (act2Secret) req.session.secrets.act2 = act2Secret;
     const tokens = req.session.tokens.act1 || {};
@@ -304,22 +387,25 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       (kind === 'id_token' ? tokens.id_token : kind === 'refresh_token' ? tokens.refresh_token : tokens.access_token);
     if (!subjectToken) throw new LabError('no_subject_token', `No ${kind} available: run Act 1 first, or pass subjectToken`, 409);
     const traceId = newTraceId();
-    const ex = await pf.tokenExchange({
+    const ex = await req.pf.tokenExchange({
       subjectToken, subjectKind: kind, resource: str(body.resource) || 'https://api.resource.example.com/', scope: str(body.scope) || 'chat.read chat.history',
       clientId: act2ClientId, clientSecret: act2Secret, traceId,
     });
+    // Reset reuses the live session object: reject before an old reply can repopulate it.
+    ensureCurrent(req);
     req.session.tracesByStep.act2 = [ex.step];
     if (!ex.result.ok) throw new LabError('act2_failed', `The token exchange was refused (HTTP ${ex.result.status})`, 502, { trace: [ex.step] });
     const idJag = ex.result.json?.issued_token || ex.result.json?.access_token || null;
     req.session.idJag = idJag;
     req.session.tokens.act2 = ex.result.json || {};
-    return finishEvidence(req, runHandle, { idJag: tokenView(idJag), idJagHeader: pf.jwtView(idJag)?.header || null, idJagClaims: pf.jwtView(idJag)?.claims || null, tokenType: ID_JAG_TOKEN_TYPE, trace: [ex.step] }, [ex.step]);
+    return finishEvidence(req, runHandle, { idJag: tokenView(idJag), idJagHeader: req.pf.jwtView(idJag)?.header || null, idJagClaims: req.pf.jwtView(idJag)?.claims || null, tokenType: ID_JAG_TOKEN_TYPE, trace: [ex.step] }, [ex.step]);
   })));
 
   // Trace inspection only selects recorded, already-redacted data; unexpected keys are empty, not object lookups.
-  app.post('/api/trace/last', wrap(async (req) => {
+  app.post('/api/trace/last', wrap((req) => {
+    ensureCurrent(req);
     const step = str(req.body?.step);
-    return { trace: ['redeem', 'introspect'].includes(step) ? req.session.tracesByStep[step] || [] : [] };
+    return { trace: Object.prototype.hasOwnProperty.call(req.session.tracesByStep, step) ? req.session.tracesByStep[step] : [] };
   }));
 
   // Act 3a: jwt-bearer redeem of the ID-JAG at the resource-AS client.
@@ -327,15 +413,16 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const body = req.body || {};
     const runHandle = req.res.locals.runHandle;
     // Demo default: the resource-AS client from the SE guide setup, so only the password is required.
-    const clientId = str(body.clientId) || 'idjag-ras-client';
-    const clientSecret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
+    const clientId = isMock(req) ? 'mock-resource-client' : str(body.clientId) || 'idjag-ras-client';
+    const clientSecret = isMock(req) ? MOCK_CLIENTS[clientId] || '' : str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
     if (!clientSecret) throw new LabError('missing_field', 'clientSecret is required (or run Act 1 first to store one)', 400);
     const assertion = str(body.assertion) || req.session.idJag;
     if (!assertion) throw new LabError('no_id_jag', 'No ID-JAG available: run Act 2 first, or pass assertion', 409);
     const traceId = newTraceId();
-    const r = await pf.jwtBearer({
+    const r = await req.pf.jwtBearer({
       assertion, scope: str(body.scope), clientId, clientSecret, traceId,
     });
+    ensureCurrent(req);
     req.session.tracesByStep.redeem = [r.step];
     if (!r.result.ok) {
       // A refused redeem is a teaching moment (expired ID-JAG, wrong audience, wrong client),
@@ -350,13 +437,14 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   app.post('/api/flow/act3/introspect', wrap(current(async (req) => {
     const body = req.body || {};
     const runHandle = req.res.locals.runHandle;
-    const clientId = str(body.clientId) || 'idjag-introspect';
-    const clientSecret = str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
+    const clientId = isMock(req) ? 'mock-introspection-client' : str(body.clientId) || 'idjag-introspect';
+    const clientSecret = isMock(req) ? MOCK_CLIENTS[clientId] || '' : str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || req.session.secrets.act1 || '';
     if (!clientSecret) throw new LabError('missing_field', 'clientSecret is required (or run Act 1 first to store one)', 400);
     const token = str(body.token) || req.session.tokens.act3?.access_token;
     if (!token) throw new LabError('no_token', 'No access token to introspect: run Act 3 redeem first, or pass token', 409);
     const traceId = newTraceId();
-    const r = await pf.introspect({ token, clientId, clientSecret, traceId });
+    const r = await req.pf.introspect({ token, clientId, clientSecret, traceId });
+    ensureCurrent(req);
     req.session.tracesByStep.introspect = [r.step];
     if (!r.result.ok) throw new LabError('act3_introspect_failed', `Introspection was refused (HTTP ${r.result.status})`, 502, { trace: [r.step] });
     return finishEvidence(req, runHandle, { introspection: safeBody(r.result.json), trace: [r.step] }, [r.step]);
@@ -378,29 +466,30 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const traceId = newTraceId();
     let step;
     const act1 = req.session.tokens.act1 || {};
-    const demoMode = !str(body.clientId) || Object.hasOwn(DEMO_CLIENT_SECRETS, str(body.clientId));
-    const clients = {
+    const demoMode = !str(body.clientId) || Object.hasOwn(isMock(req) ? MOCK_CLIENTS : DEMO_CLIENT_SECRETS, str(body.clientId));
+    const clients = isMock(req) ? { id: 'mock-auth-client', resource: 'mock-resource-client' } : {
       id: str(body.clientId) || 'idjag-ac-client',
       resource: str(body.resourceClientId) || (demoMode ? 'idjag-ras-client' : str(body.clientId)),
     };
-    // Body-supplied secrets win; then the demo secret for the client in play; then session-stored secrets.
+    // Mock always uses its in-process fixture's secret, never a caller's. Real uses
+    // the body first, then the demo secret, then session-stored secrets.
     let result;
-    const secretFor = (clientId) => str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || ''
+    const secretFor = (clientId) => isMock(req) ? MOCK_CLIENTS[clientId] || '' : str(body.clientSecret) || DEMO_CLIENT_SECRETS[clientId] || ''
       || req.session.secrets.act1 || req.session.secrets.act2 || '';
     const noSecret = !secretFor(clients.id) && !secretFor(clients.resource);
     if (noSecret) throw new LabError('missing_field', 'clientSecret is required (or run Act 1 or Act 2 first to store one in this session)', 400);
     if (caseName === 'unauthorized_client') {
       // The wrong client: a valid third client (the introspection client) redeems the ID-JAG; PF authenticates it
       // but refuses the grant because only the resource client may redeem.
-      const wrongId = str(body.clientId) || 'idjag-introspect';
-      const r = await pf.refusalProbe({
+      const wrongId = isMock(req) ? 'mock-introspection-client' : str(body.clientId) || 'idjag-introspect';
+      const r = await req.pf.refusalProbe({
         caseName, clientId: wrongId, clientSecret: secretFor(wrongId),
         params: { grant_type: JWT_BEARER_GRANT, assertion: str(body.assertion) || req.session.idJag || '', ...(str(body.scope) ? { scope: str(body.scope) } : {}) },
         traceId,
       });
       step = r.step; result = r.result;
     } else if (caseName === 'invalid_target') {
-      const r = await pf.tokenExchange({
+      const r = await req.pf.tokenExchange({
         subjectToken: str(body.subjectToken) || act1.id_token || act1.access_token || '',
         subjectKind: act1.id_token ? 'id_token' : 'access_token',
         resource: str(body.wrongResource) || 'https://wrong-resource.example/api',
@@ -409,7 +498,7 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       });
       step = r.step; result = r.result;
     } else if (caseName === 'invalid_grant') {
-      const r = await pf.refusalProbe({
+      const r = await req.pf.refusalProbe({
         caseName, clientId: clients.resource, clientSecret: secretFor(clients.resource),
         params: { grant_type: JWT_BEARER_GRANT, assertion: str(body.assertion) || 'forged.not-a-jwt.assertion' },
         traceId,
@@ -418,12 +507,13 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     } else {
       // access_denied: open a pi.flow asking for a scope outside the client's allowlist. PF refuses the
       // AUTHORIZATION (invalid_scope / access_denied at authorize) — a client cannot widen its grant.
-      const r = await pf.piFlowStart({
+      const r = await req.pf.piFlowStart({
         scope: str(body.wrongScope) || 'accounts:read',
         clientId: clients.id, clientSecret: secretFor(clients.id), traceId,
       });
       step = r.step; result = r.result;
     }
+    ensureCurrent(req);
     req.session.tracesByStep[`act4:${caseName}`] = [step];
     const refused = Number(result.status) >= 400 && Number(result.status) < 500 && Boolean(result.json?.error);
     return finishEvidence(req, runHandle, {
@@ -439,10 +529,12 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
   })));
 
   // Config inspector: the runtime's public JWKS. No auth, no secrets.
-  app.get('/api/jwks', wrap(async () => {
+  app.get('/api/jwks', wrap(current(async (req) => {
+    const pf = req.pf;
+    const outbound = req.outbound;
     const traceId = newTraceId();
-    const { metadata, step: discoveryStep } = await pf.discover({ traceId });
-    const url = metadata.jwksUri || `${settings.runtimeUrl()}/pf/JWKS`;
+    const { metadata, step: discoveryStep } = await req.pf.discover({ traceId });
+    const url = metadata.jwksUri || `${settingsFor(req).runtimeUrl()}/pf/JWKS`;
     const headers = { Accept: 'application/json' };
     const result = await outbound.call(url, { headers, traceId });
     const step = {
@@ -454,12 +546,14 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
       throw new LabError('jwks_failed', `The JWKS answered HTTP ${result.status}`, 502, { trace: discoveryStep ? [discoveryStep, step] : [step] });
     }
     return { keys: result.json.keys, trace: discoveryStep ? [discoveryStep, step] : [step] };
-  }));
+  })));
 
   // Decode a token locally (no signature verification happens here — the resource AS does that):
   // split the JWT, base64url-decode header + payload, and report whether the header's kid/x5t
   // matches a key in the runtime's JWKS. This is the "what did PF actually sign" teaching view.
-  app.post('/api/decode', wrap(async (req) => {
+  app.post('/api/decode', wrap(current(async (req) => {
+    const pf = req.pf;
+    const outbound = req.outbound;
     const token = str((req.body || {}).token);
     if (!token) throw new LabError('missing_field', 'token is required', 400);
     const parts = token.split('.');
@@ -467,15 +561,15 @@ export function createApp({ port, fetchImpl = globalThis.fetch, now = Date.now, 
     const b64 = (p) => { const pad = p + '='.repeat((4 - (p.length % 4)) % 4); return JSON.parse(Buffer.from(pad, 'base64url').toString('utf8')); };
     let header, claims;
     try { header = b64(parts[0]); claims = b64(parts[1]); } catch { throw new LabError('bad_token', 'Header or payload is not valid base64url JSON', 400); }
-    const { metadata, step: discoveryStep } = await pf.discover({ traceId: newTraceId() });
-    const url = metadata.jwksUri || `${settings.runtimeUrl()}/pf/JWKS`;
+    const { metadata, step: discoveryStep } = await req.pf.discover({ traceId: newTraceId() });
+    const url = metadata.jwksUri || `${settingsFor(req).runtimeUrl()}/pf/JWKS`;
     const result = await outbound.call(url, { headers: { Accept: 'application/json' }, traceId: newTraceId() });
     const jwksKeys = (result.json?.keys || []).map((k) => ({ kid: k.kid, kty: k.kty, alg: k.alg, use: k.use, x5t: k.x5t, n: k.n, e: k.e, x5c: k.x5c }));
     const kidMatch = header.kid ? jwksKeys.some((k) => k.kid === header.kid) : null;
     const x5tMatch = header.x5t ? jwksKeys.some((k) => k.x5t === header.x5t) : null;
     return { header, claims, signaturePart: parts[2] ? `${parts[2].length} chars` : null, jwksKeys, kidMatch, x5tMatch,
       trace: discoveryStep ? [discoveryStep, { id: 'decode', title: 'Decode the token against the runtime JWKS', request: { method: 'POST', url: '/api/decode' }, response: { status: 200, body: { kidMatch, x5tMatch } } }] : [] };
-  }));
+  })));
 
   app.post('/api/reset', wrap((req) => ({ ok: true, workspace: req.session.workspace, ...sessions.reset(req.session) })));
   app.post('/api/workspaces/:workspace/reset', wrap(async (req) => {

@@ -15,13 +15,14 @@ export const INTROSPECT = { clientId: 'test-introspect-client', clientSecret: 't
 export const RESOURCE_URI = 'https://api.example.example/bank';
 export const ID_JAG = 'urn:ietf:params:oauth:token-type:id-jag';
 
-export function createFakePf({ failUnauthorizedClient = false, failWrongResource = false, permitInvalidTarget = false, altJwks = false, opaqueIdJag = false, failJwks = false, failCredentialStatus = null, credentialOutcome = null } = {}) {
+export function createFakePf({ failUnauthorizedClient = false, failWrongResource = false, permitInvalidTarget = false, altJwks = false, omitJwksUri = false, opaqueIdJag = false, failJwks = false, failCredentialStatus = null, credentialOutcome = null, failRefreshStatus = null, interruptRefresh = false } = {}) {
   const jwksPath = altJwks ? '/my/custom/jwks.json' : '/pf/JWKS';
   const hops = []; // every token/introspect hop the fake PF received, with its wire traceparent
   const exchanges = { waiting: [], received: 0, release: null };
   const releaseExchanges = () => { for (const done of exchanges.waiting.splice(0)) done(); };
   const submissions = new Map();
   const waitingSubmissions = new Set();
+  const credentialFlows = []; // flow ids only; test credentials are never retained or logged
   let issuedToken = null;
   const flows = new Map(); // pi.flow: flowId -> { cookie, challenge, state }
   const codes = new Map(); // authorization code -> { challenge, state }
@@ -61,7 +62,7 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
           issuer: origin,
           authorization_endpoint: `${origin}/as/authorization.oauth2`,
           token_endpoint: `${origin}/as/token.oauth2`,
-          jwks_uri: `${origin}${jwksPath}`,
+          ...(omitJwksUri ? {} : { jwks_uri: `${origin}${jwksPath}` }),
           ...(altJwks ? { introspection_endpoint: `${origin}/as/token-introspect.custom` } : {}),
         });
       }
@@ -99,6 +100,7 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         const f = flows.get(fm[1]);
         const cookie = /(?:^|;\s*)PF=ST=([^;]+)/.exec(String(req.headers.cookie || ''))?.[1] ?? null;
         if (!f || cookie !== f.cookie) return json(401, { code: 'UNAUTHORIZED', message: 'fake PF: the flow cookie is missing' });
+        credentialFlows.push(fm[1]);
         if (failCredentialStatus) {
           const status = failCredentialStatus;
           failCredentialStatus = null;
@@ -146,6 +148,8 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         }
         if (grant === 'refresh_token') {
           if (!params.get('refresh_token')) return formError(400, 'invalid_grant', 'no refresh token');
+          if (interruptRefresh) { interruptRefresh = false; req.socket.destroy(); return; }
+          if (failRefreshStatus) { const status = failRefreshStatus; failRefreshStatus = null; return formError(status, 'invalid_grant', 'fake PF: refresh grant rejected'); }
           return json(200, {
             id_token: signJwt({ iss: origin, sub: USER.username, aud: auth.id, exp: Math.floor(Date.now() / 1000) + 300 }),
             token_type: 'Bearer',
@@ -212,6 +216,7 @@ export function createFakePf({ failUnauthorizedClient = false, failWrongResource
         delaySubmission: (flowId) => submissions.set(flowId, []),
         rejectSubmission: (outcome) => { credentialOutcome = outcome; },
         receivedSubmission: (flowId) => waitingSubmissions.has(flowId) ? 1 : 0,
+        credentialFlows: () => [...credentialFlows],
         releaseSubmission: (flowId) => { for (const done of submissions.get(flowId)?.splice(0) || []) done(); },
         close: () => {
           releaseExchanges();

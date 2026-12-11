@@ -16,8 +16,8 @@ export function widthLimits(workW) {
   return { min: MIN_W, max };
 }
 export const clampWidth = (w, workW) => { const { min, max } = widthLimits(workW); return Math.round(Math.min(max, Math.max(min, w))); };
-// the shared default width: clamp(340px, 30vw, 460px)
-export const defaultWidth = (viewportW) => Math.round(Math.min(460, Math.max(340, 0.3 * (viewportW || 0))));
+// An unsized Details agent keeps one third of the work area, leaving two thirds for Evidence.
+export const defaultWidth = (viewportW) => Math.round(Math.min(MAX_W, Math.max(MIN_W, (viewportW || 0) / 3)));
 
 // "Remembered per lab": the lab's id is in every key, because every lab behind the lab-proxy shares one origin. The default is
 // the path's first segment (the lab-proxy prefix, "/poppy-demo/"), so a lab's own client-side routes share one key.

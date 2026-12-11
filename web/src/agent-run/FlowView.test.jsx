@@ -76,8 +76,10 @@ describe("Flow view", () => {
     expect(styles().find(([id]) => id === "tp-node-agent")?.[1]).toMatch(/translate\(\s*345px,\s*67px\s*\)/);
     expect(styles().map(([id]) => id)).toContain("tp-node-api");
   });
-  it("fits the actual changed canvas size without resetting moved node data", () => {
+  it("fits the actual changed canvas size without resetting moved node data", async () => {
     const observers = [];
+    const frames = [];
+    vi.stubGlobal("requestAnimationFrame", (callback) => frames.push(callback));
     class Observer {
       constructor(callback) { this.callback = callback; observers.push(this); }
       observe(target) { this.target = target; }
@@ -95,8 +97,42 @@ describe("Flow view", () => {
       const entry = { target: observer.target, contentRect: { width: 900, height: 600 } };
       observer.callback([entry]);
       observer.callback([{ ...entry, contentRect: { width: 1100, height: 700 } }]);
+      await act(async () => { for (const frame of frames.splice(0)) frame(16); });
       expect(fitView).toHaveBeenCalledWith({ padding: 0.15, duration: 0, maxZoom: 1 });
       expect(nodeEvents.at(-1).nodes.find((node) => node.id === "agent").position).toBe(latest.position);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("retains the latest nonzero measurement if the node is hidden before its fit frame", async () => {
+    const observers = [];
+    const frames = [];
+    vi.stubGlobal("requestAnimationFrame", (callback) => frames.push(callback));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    class Observer {
+      constructor(callback) { this.callback = callback; observers.push(this); }
+      observe(target) { this.target = target; }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", Observer);
+    try {
+      render(<FlowView hops={hops} shown={hops} controls={controls()} />);
+      const observer = observers.find((candidate) => candidate.target === screen.getByTestId("flow-canvas"));
+      expect(observer).toBeTruthy();
+      observer.callback([{ target: observer.target, contentRect: { width: 900, height: 600 } }]);
+      fitView.mockClear(); // Discard React Flow's mount fit and the first synchronous container fit.
+      const hidden = { target: observer.target, contentRect: { width: 0, height: 0 } };
+      observer.callback([hidden]);
+      expect(frames).toHaveLength(1);
+      observer.callback([hidden]); // A duplicate zero entry does not add another frame.
+      expect(frames).toHaveLength(1);
+      for (const frame of frames.splice(0)) frame(16);
+      expect(fitView).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(0);
+      observer.callback([{ target: observer.target, contentRect: { width: 1100, height: 700 } }]);
+      expect(frames).toHaveLength(1);
+      for (const frame of frames.splice(0)) frame(16);
+      expect(fitView).toHaveBeenCalledOnce();
+      expect(fitView).toHaveBeenCalledWith({ padding: 0.15, duration: 0, maxZoom: 1 });
     } finally { vi.unstubAllGlobals(); }
   });
   it("reduced motion hides replay/play but preserves stepping", () => {

@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { subjectTokenAvailable, traceErrorDetail } from './flow-helpers.js';
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('flow empty states', () => {
   it('requires the selected Act 1 subject token before Act 2', () => {
@@ -17,6 +19,35 @@ describe('flow empty states', () => {
     expect(traceErrorDetail(body)).toBe('OAuth client is not allowed to initiate authentication API flow via the pi.flow response mode');
     expect(traceErrorDetail({})).toBeNull();
   });
+});
+
+it('TraceTab retrieves and displays the selected redeem or introspection trace', async () => {
+  const React = (await import('react')).default;
+  const { render, screen, fireEvent, within, cleanup } = await import('@testing-library/react');
+  const { default: TraceTab } = await import('./TraceTab.jsx');
+  const { vi } = await import('vitest');
+  const traces = {
+    redeem: [{ id: 'redeem-hop', title: 'Resource token endpoint · redeem', request: { headers: { traceparent: '00-redeem-parent' } }, response: { status: 200, body: { issued_token_type: 'urn:ietf:params:oauth:token-type:access_token' } } }],
+    introspect: [{ id: 'introspect-hop', title: 'Introspection endpoint · access token', request: { headers: { traceparent: '00-introspection-parent' } }, response: { status: 200, body: { active: true } } }],
+  };
+  const fetchMock = vi.fn().mockImplementation(async (path, init) => ({ ok: true, json: async () => ({ trace: traces[JSON.parse(init.body).step] || [] }) }));
+  vi.stubGlobal('fetch', fetchMock);
+  render(React.createElement(TraceTab));
+  for (const [step, label, text] of [['redeem', 'Last redeem', 'Resource token endpoint · redeem'], ['introspect', 'Last introspect', 'Introspection endpoint · access token']]) {
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByText(/No trace available/)).toBeNull();
+    expect(screen.getByText('1 hop recorded.')).toBeTruthy();
+    const call = fetchMock.mock.calls.at(-1);
+    expect(call[0]).toBe('/api/trace/last');
+    expect(JSON.parse(call[1].body)).toEqual({ step });
+    fireEvent.click(screen.getByText(text));
+    expect(within(screen.getByTestId('trace-list')).getByText(step === 'redeem' ? 'body.issued_token_type' : 'body.active')).toBeTruthy();
+    expect(within(screen.getByTestId('trace-list')).getAllByText(step === 'redeem' ? /access_token/ : /true/).at(-1)).toBeTruthy();
+  }
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('TraceTab uses the read-only trace endpoint and never calls an act when no trace exists', async () => {

@@ -22,7 +22,7 @@ Mode, Demo | Story, Present, Talk track, Reset, one allowlisted extra, Help, Vie
 A lab leaves out what it does not have; the rest keep their order.
 
 - **Mode** and **Demo | Story** are segmented controls. Wire Demo | Story with `useStoryView(prefix)` from `shared/story`.
-- **Present** and **Talk track** are toggles. **Reset** is a button; the lab asks "Reset the lab?" itself.
+- **Present** and **Talk track** are toggles. **Reset** is a button; the lab asks "Reset the lab?" itself. Both the desktop and phone-sheet controls call `onReset` first, then dispatch the shared `lab:top-menu-reset` Start over event unless the callback returns exactly `false`. Return `false` from a cancelled confirmation so the conversation, evidence and any pending approval remain untouched; legacy callbacks returning `undefined` keep the event.
 - The **extra** is one allowlisted control: an icon plus a `tbtn__label`, so it still reads when labels hide.
   On a consumer-first lab (criterion 29) it is the agent-run kit's `ViewSwitch` ("Show details" / "Consumer view", a plain neutral `tbtn`), passed by `ConsumerViews`.
 - **Help** is a menu: Help for this lab, What's new in vX.Y.Z, Download Postman collection.
@@ -65,7 +65,7 @@ Story view live in the app. `applyFontSize(step)` sets the root `--fs` (S/M/L = 
 `html { font-size: var(--fs, 16px); }` in the app stylesheet. The bar's base block (`.seg`, `.tbtn`, `.pop`, `.sheet`)
 stays in the shared `standalone-ui.css`. A lab adds no rule of its own on the bar.
 
-`mode.realHint` is the Real side's tooltip while Real is unavailable; `mode.realHintAlways: true` shows it always.
+`mode.realHint` is the Real side's tooltip while Real is unavailable; `mode.realHintAlways: true` shows it always. `mode.available: false` represents unknown or failed mode metadata: both native buttons are disabled, without implying that Real alone is unconfigured. An initial unknown value without this flag leaves both choices usable for the visitor's explicit selection.
 Colours read only shared tokens (rule P10). Change them in the shared tokens, never here.
 
 Check the vendored copies with `scripts/check-top-menu.sh` in the meta repo.

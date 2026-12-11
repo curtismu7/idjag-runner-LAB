@@ -25,17 +25,17 @@ export function startConsoleViewOf(labId, env, search = globalThis.location?.sea
   } catch { /* no address bar */ }
   try {
     const stored = sessionStorage.getItem(consoleViewKey(labId));
-    const kept = ["console", "details"].includes(stored) ? stored : JSON.parse(stored || "null");
-    if (["console", "details"].includes(kept)) return kept;
+    const kept = ["console", "details", "run"].includes(stored) ? stored : JSON.parse(stored || "null");
+    if (["console", "details", "run"].includes(kept)) return kept;
   } catch { /* no storage, or an older plain-text value */ }
-  return ["classic", "full", "consumer", "site"].includes(env) ? "console" : ["console", "details"].includes(env) ? env : "console";
+  return ["classic", "full", "consumer", "site"].includes(env) ? "console" : ["console", "details", "run"].includes(env) ? env : "console";
 }
 function useConsoleView(labId) {
   const [view, setView] = useState(() => {
     try { return startConsoleViewOf(labId, import.meta.env?.VITE_START_VIEW); } catch { return startConsoleViewOf(labId); }
   });
   const go = useCallback((next) => {
-    if (!["console", "details"].includes(next)) return;
+    if (!["console", "details", "run"].includes(next)) return;
     setView(next);
     try { sessionStorage.setItem(consoleViewKey(labId), JSON.stringify(next)); } catch { /* this page only */ }
   }, [labId]);
@@ -143,7 +143,7 @@ function Console({ prompts = [], busy = false, presetPending = false, onPreset, 
   const short = useShortScreen();
   const workspaceHeight = Math.max(rowHeight, agent ? (sizing.wide ? (short ? 300 : 340) : 200) : 44);
   const diagram = useDiagramHeight(labId);
-  // Every advertised height is the actual canvas height; fitting owns readability at the 160px minimum.
+  // Explicit resizing owns the saved height; desktop fitting may grow this panel for readable supplied routes.
   const [traceExpanded, setTraceExpanded] = useState(null);
   const [expanded, setExpanded] = useState(null); // { kind, id }
   const shown = run?.shown ?? run?.live?.shown ?? hops;
@@ -206,7 +206,7 @@ function Console({ prompts = [], busy = false, presetPending = false, onPreset, 
         {refusal && <p className="console-refusal" role="status" data-testid="console-refusal"><strong>Refused at {refusal.hop.to}</strong>: {refusal.reason}</p>}
         {!!hops.length && !evidenceUnavailable && (() => { const p = runProgress({ hops, shown, decision: run?.decision }); return <p className="sr-only" role="status" data-testid="console-progress-status" data-state={p.state}>{p.accessible}</p>; })()}
         <div className="console-diagram__canvas" data-testid="console-diagram-canvas" data-empty={!hops.length ? "true" : undefined} data-max-zoom={diagram.maxZoom} style={{ height: diagram.height }}>
-          {hasDiagram && !evidenceUnavailable ? <TopologyView hops={hops} shown={shown} selected={run?.selected} onSelect={select} graph={graph} JsonView={run?.JsonView} runKey={run?.runKey} futureEdges fitRoutes poppyFlow={poppyFlow} explain={intro?.node} /> : evidenceUnavailable ? evidenceState("Reading the run’s evidence. The request flow will appear when it is ready.") : null}
+          {hasDiagram && !evidenceUnavailable ? <TopologyView hops={hops} shown={shown} selected={run?.selected} onSelect={select} graph={graph} JsonView={run?.JsonView} runKey={run?.runKey} futureEdges fitRoutes poppyFlow={poppyFlow} explain={intro?.node} onFitHeight={diagram.fit} /> : evidenceUnavailable ? evidenceState("Reading the run’s evidence. The request flow will appear when it is ready.") : null}
         </div>
         {!hops.length && !evidenceUnavailable && <p className="console-empty" data-testid="console-empty-run">Ask the agent a question. Only the steps the run actually reports will appear here.</p>}
         <div className="console-diagram__resize" role="separator" tabIndex={0} aria-label="Diagram height" aria-orientation="horizontal" aria-valuemin={160} aria-valuemax={720} aria-valuenow={diagram.height} aria-valuetext={`${diagram.height} pixel diagram height`} title="Drag or use arrow keys to resize the diagram" onKeyDown={diagram.onKeyDown} onPointerDown={diagram.onPointerDown}><span aria-hidden="true" /></div>
@@ -277,8 +277,11 @@ export default function ConsoleViews(props) {
   return <ConsoleFrame {...props} />;
 }
 
-function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, agent, layoutProps = {}, details, overlays, run, graph, intro, poppyFlow = false, externalHeader = false, onViewChange = null }) {
-  const [view, go] = useConsoleView(labId);
+function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, agent, layoutProps = {}, details, overlays, run, graph, intro, poppyFlow = false, externalHeader = false, onViewChange = null, runFile = null }) {
+  const [storedView, go] = useConsoleView(labId);
+  // The optional lab route never strands a visitor when its slot is removed.
+  const hasRunFile = Boolean(runFile);
+  const view = storedView === "run" && !hasRunFile ? "details" : storedView;
   const [preset, setPreset] = useState(null);
   const presetId = useRef(0);
   const shown = run?.shown ?? run?.live?.shown ?? run?.hops ?? [];
@@ -308,6 +311,10 @@ function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, a
   const attach = useCallback((node) => { if (node && host && host.parentNode !== node) node.appendChild(host); }, [host]);
   useEffect(() => () => host?.remove(), [host]);
   const slot = <AgentSlot />;
+  // A Run file is a third destination, not a sixth Evidence view. The lab's panel
+  // supplies its own semantics (including an honest no-run state). Keeping the
+  // slot mounted retains the same Agent, draft and protocol run.
+  const runContent = typeof runFile === "function" ? runFile(slot) : runFile;
   const placedAgent = <div className={view === "console" ? "console-agent" : "console-agent--standard"} data-flow={view}>{agent}</div>;
   // Console is the working surface, not an outer-Story controller. Details keeps the lab's
   // existing Demo | Story and lifecycle behavior in the same shared ShellBar.
@@ -322,9 +329,18 @@ function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, a
   const switches = (sheet = false) => <>
     {view !== "console" && <ViewSwitch sheet={sheet} label="Console view" onSwitch={() => go("console")} title="Back to the Console, same conversation" />}
     {view !== "details" && <ViewSwitch sheet={sheet} label="Show details" onSwitch={() => go("details")} title="Today’s agent and evidence page, same conversation" />}
+    {hasRunFile && view !== "run" && <ViewSwitch sheet={sheet} label="Run file" onSwitch={() => go("run")} title="The lab's run evidence, same agent and conversation" />}
   </>;
-  const extra = useMemo(() => ({ node: <>{ownNode}{switches()}</>, sheet: <>{ownSheet}{switches(true)}</> }), [ownNode, ownSheet, view, go]); // eslint-disable-line react-hooks/exhaustive-deps
-  useLayoutEffect(() => { if (externalHeader) onViewChange?.(view, extra); }, [externalHeader, onViewChange, view, extra]);
+  const extra = useMemo(() => ({ node: <>{ownNode}{switches()}</>, sheet: <>{ownSheet}{switches(true)}</> }), [ownNode, ownSheet, view, go, hasRunFile]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Availability, not an inline panel's element identity, controls the switches.
+  // Likewise a parent may supply a fresh callback while remembering this state;
+  // neither causes a publication/update cycle.
+  const publishView = useRef(onViewChange);
+  publishView.current = onViewChange;
+  useLayoutEffect(() => {
+    if (!externalHeader || !publishView.current) return;
+    publishView.current(view, extra);
+  }, [externalHeader, view, extra]);
   const layout = <AgentRunLayout {...layoutProps} labId={layoutProps.labId ?? labId} view={view} evidence={view === "details" ? layoutProps.evidence : null} agent={placedAgent} />;
   return <ConsumerViewContext.Provider value={{ view, consumer: false, skin: "details" }}>
     <AgentHoldContext.Provider value={hold}>
@@ -333,7 +349,8 @@ function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, a
       {!externalHeader && <ShellBar {...brandedShell} extra={extra} />}
       <div className="ca-view" data-ca-view={view}>
         {view === "console" ? <Console prompts={prompts} usedPrompts={usedPrompts} busy={busy} presetPending={Boolean(preset)} onPreset={requestPreset} labId={labId} agent={slot} run={run} graph={graph} intro={intro} poppyFlow={poppyFlow} />
-          : (typeof details === "function" ? details(slot) : details)}
+          : view === "run" ? <main className="page console-run-file" data-testid="run-file-view">{typeof runFile === "function" ? runContent : <>{slot}{runContent}</>}</main>
+            : (typeof details === "function" ? details(slot) : details)}
       </div>
       {host && createPortal(layout, host)}
       {overlays}

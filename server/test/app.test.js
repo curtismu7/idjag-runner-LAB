@@ -406,6 +406,62 @@ test('a non-400 credential rejection publishes a fresh retry run and usable sess
   assert.ok(exchanged.body.idJag);
 });
 
+test('a refresh refusal finishes Act 1 as failed, commits no partial tokens, and permits a complete retry', async (t) => {
+  const ctx = await start({ failRefreshStatus: 400 });
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const credentials = { username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  const started = await call('/api/flow/act1', credentials);
+  const rejected = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+  assert.equal(rejected.status, 502, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, 'act1_refresh_failed');
+  assert.equal(rejected.body.failed, true);
+  assert.equal(rejected.body.trace.at(-1).id, 'act1-refresh');
+  assert.equal(rejected.body.trace.at(-1).response.status, 400);
+  assert.equal(rejected.body.hops.at(-1).response.status, 400, 'the Run file retains the failed refresh');
+  assert.equal(rejected.body.record.source, 'real');
+  assert.equal(rejected.body.tokens, undefined, 'a partial authorization-code result is not exposed as success');
+  const unavailable = await call('/api/flow/act2', { subjectKind: 'id_token', resource: RESOURCE_URI, clientId: AC.clientId, clientSecret: AC.clientSecret });
+  assert.equal(unavailable.status, 409);
+  assert.equal(unavailable.body.error, 'no_subject_token', 'no partial ID token was committed');
+  const restarted = await call('/api/flow/act1', credentials);
+  assert.equal(restarted.status, 200, JSON.stringify(restarted.body));
+  assert.notEqual(restarted.body.flowId, started.body.flowId);
+  const retried = await call('/api/flow/act1', { ...credentials, flowId: restarted.body.flowId });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.notEqual(retried.body.runId, rejected.body.runId);
+  assert.equal(retried.body.hops.length, 4);
+  assert.ok(retried.body.tokens.idToken);
+});
+
+test('a refresh transport error keeps the available Act 1 trace with its failed run', async (t) => {
+  const ctx = await start({ interruptRefresh: true });
+  t.after(() => ctx.close());
+  const host = new URL(ctx.base).host;
+  let cookie = '';
+  const call = async (path, body) => {
+    const r = await post(ctx.base, path, body, { Host: host, ...(cookie ? { Cookie: cookie } : {}) });
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    return r;
+  };
+  const credentials = { username: USER.username, password: USER.password, scope: 'openid', clientId: AC.clientId, clientSecret: AC.clientSecret };
+  const started = await call('/api/flow/act1', credentials);
+  const rejected = await call('/api/flow/act1', { ...credentials, flowId: started.body.flowId });
+  assert.equal(rejected.status, 502, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.error, 'outbound_unreachable');
+  assert.equal(rejected.body.failed, true);
+  assert.deepEqual(rejected.body.trace.map((step) => step.id), ['act1-piflow-start', 'act1-piflow-credentials', 'act1-token']);
+  assert.equal(rejected.body.hops.length, 3);
+  assert.equal(rejected.body.record.source, 'real');
+  assert.equal(rejected.body.tokens, undefined);
+});
+
 test('wrong-state and incomplete-flow retries each publish a fresh complete run', async (t) => {
   const ctx = await start();
   t.after(() => ctx.close());

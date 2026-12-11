@@ -9,11 +9,12 @@ const success = (body) => ({ ok: true, json: () => Promise.resolve(body) });
 const failure = (body) => ({ ok: false, status: 409, json: () => Promise.resolve(body) });
 const token = { masked: 'abc...xyz', length: 10, kind: 'JWT', claims: { sub: 'test-user' } };
 
-beforeEach(() => {
-  cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals();
-  // A picked prompt types itself unless reduced motion is asked for; these tests read an instant fill (the kit tests the typing).
-  vi.stubGlobal('matchMedia', (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener() {}, removeEventListener() {} }));
-});
+const pickMotion = (reduce) => vi.stubGlobal('matchMedia', (query) => ({
+  matches: reduce && query.includes('prefers-reduced-motion'), media: query,
+  addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+}));
+
+beforeEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); pickMotion(true); });
 
 describe('Console protocol commands', () => {
   it('starts with real, empty evidence and retained destinations do not fabricate an agent', () => {
@@ -60,18 +61,27 @@ describe('Console protocol commands', () => {
   });
 
   it('a protocol preset visibly fills the real composer, then dispatches exactly one action after 600 ms', async () => {
-    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockReturnValue(new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    pickMotion(false);
+    render(<FlowTab />);
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
     try {
-      const fetchMock = vi.fn().mockReturnValue(new Promise(() => {}));
-      vi.stubGlobal('fetch', fetchMock);
-      render(<FlowTab />);
-      fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
+      vi.useFakeTimers();
       const preset = screen.getByTestId('console-prompt-invalid_grant');
       act(() => { preset.click(); preset.click(); });
+      expect(screen.getByTestId('composer-input')).toHaveValue('');
+      await act(async () => { vi.advanceTimersByTime(25); });
+      expect(screen.getByTestId('composer-input')).toHaveValue('R');
+      // One character per interval for this short prompt. The final interval
+      // establishes the full draft and starts the independent 600 ms hold.
+      const fillTicks = Math.ceil('Resource AS: forged assertion'.length / Math.ceil('Resource AS: forged assertion'.length / 48));
+      await act(async () => { vi.advanceTimersByTime((fillTicks - 1) * 25); });
       expect(screen.getByTestId('composer-input')).toHaveValue('Resource AS: forged assertion');
       expect(screen.getByTestId('composer-input')).toHaveFocus();
+      expect(fetchMock).not.toHaveBeenCalled();
       expect(preset).toHaveAttribute('aria-disabled', 'true');
-      await act(() => { vi.advanceTimersByTime(599); });
+      await act(async () => { vi.advanceTimersByTime(599); });
       expect(fetchMock).not.toHaveBeenCalled();
       await act(async () => { vi.advanceTimersByTime(1); });
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -133,12 +143,61 @@ describe('Console protocol commands', () => {
     await vi.waitFor(() => expect(screen.getByTestId('turns')).toHaveTextContent('PingFederate returned the expected refusal: invalid_grant'));
     expect(screen.getByTestId('turns')).toHaveTextContent('REFUSED');
     expect(screen.getByTestId('verdict-banner')).toHaveTextContent('Expected OAuth refusal: invalid_grant');
-    expect(screen.queryByTestId('run-observability')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Run file' })).toBeNull();
     fireEvent.click(screen.getByTestId('toggle-run-record'));
-    expect(screen.getAllByTestId('run-observability')).toHaveLength(1);
+    await vi.waitFor(() => expect(localStorage.getItem('cal.ev.record:idjag-runner')).toBe('on'));
+    expect(screen.getByTestId('toggle-run-record')).toHaveAttribute('aria-pressed', 'true');
+    const runDestination = await screen.findByRole('button', { name: 'Run file' });
+    expect(localStorage.getItem('cal.ev.record:idjag-runner')).toBe('on');
+    fireEvent.click(runDestination);
+    await vi.waitFor(() => expect(screen.getAllByTestId('run-observability')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+    await vi.waitFor(() => expect(screen.getByTestId('toggle-run-record')).toHaveAttribute('aria-pressed', 'true'));
     fireEvent.click(screen.getByTestId('toggle-run-record'));
-    expect(screen.queryByTestId('run-observability')).toBeNull();
+    expect(localStorage.getItem('cal.ev.record:idjag-runner')).toBe('off');
+    await vi.waitFor(() => expect(screen.queryByTestId('run-observability')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Run file' })).toBeNull();
+    expect(screen.getByTestId('verdict-banner')).toHaveTextContent('Expected OAuth refusal: invalid_grant');
   });
+
+  it('Real sends the intended auth, resource and introspection clients through Acts 1–4', async () => {
+    const responses = {
+      '/api/flow/act2': { idJag: token, hops: [], trace: [] },
+      '/api/flow/act3/redeem': { tokens: { accessToken: token }, hops: [], trace: [] },
+      '/api/flow/act3/introspect': { introspection: { active: true }, hops: [], trace: [] },
+      ...Object.fromEntries(['unauthorized_client', 'invalid_target', 'invalid_grant', 'access_denied'].map((id) => [`/api/flow/act4/${id}`, { expected: true, refused: true, pfStatus: id === 'unauthorized_client' ? 401 : 400, pfError: id === 'access_denied' ? 'invalid_scope' : id, hops: [{ n: 1, title: 'Recorded refusal', verdict: 'deny' }], trace: [] }])),
+    };
+    const fetchMock = vi.fn(async (path, options) => {
+      if (path === '/api/flow/act1' && !JSON.parse(options.body).flowId) return success({ flowStarted: true, flowId: 'flow-one', status: 'USERNAME_PASSWORD_REQUIRED', trace: [] });
+      if (path === '/api/flow/act1') return success({ tokens: { idToken: token, refreshToken: token }, hops: [], trace: [] });
+      return success(responses[path]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab />);
+    fireEvent.click(screen.getByTestId('console-prompt-act1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'test-only-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    await screen.findByText(/Sign-in completed/);
+    for (const id of ['act2', 'redeem', 'introspect', 'unauthorized_client', 'invalid_target', 'invalid_grant', 'access_denied']) {
+      fireEvent.change(screen.getByLabelText('Category'), { target: { value: id === 'act2' ? 'Act 2 · Exchange' : ['redeem', 'introspect'].includes(id) ? 'Act 3 · Redeem and inspect' : 'Act 4 · Expected refusals' } });
+      const preset = screen.getByTestId(`console-prompt-${id}`);
+      await vi.waitFor(() => expect(preset.getAttribute('aria-disabled') !== 'true').toBe(true));
+      fireEvent.click(preset);
+      const path = ['redeem', 'introspect'].includes(id) ? `/api/flow/act3/${id}` : id.startsWith('act') ? `/api/flow/${id}` : `/api/flow/act4/${id}`;
+      await vi.waitFor(() => expect(fetchMock.mock.calls.some(([called]) => called === path)).toBe(true));
+      await vi.waitFor(() => expect(preset.getAttribute('aria-disabled') !== 'true').toBe(true));
+    }
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(9));
+    const requests = Object.fromEntries(fetchMock.mock.calls.filter(([path]) => path !== '/api/flow/act1').map(([path, options]) => [path, JSON.parse(options.body)]));
+    expect(requests['/api/flow/act2']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
+    expect(requests['/api/flow/act3/redeem']).toMatchObject({ clientId: 'idjag-ras-client', clientSecret: 'rasSecret1234' });
+    expect(requests['/api/flow/act3/introspect']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: 'introSecret1234' });
+    expect(requests['/api/flow/act4/unauthorized_client']).toMatchObject({ clientId: 'idjag-introspect', clientSecret: 'introSecret1234' });
+    expect(requests['/api/flow/act4/invalid_target']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
+    expect(requests['/api/flow/act4/invalid_grant']).toMatchObject({ resourceClientId: 'idjag-ras-client', clientSecret: 'rasSecret1234' });
+    expect(requests['/api/flow/act4/access_denied']).toMatchObject({ clientId: 'idjag-ac-client', clientSecret: 'idjagAcSecret1234' });
+  }, 20000);
 
   it('a late response cannot republish after reset or unmount', async () => {
     let resolveReset;
@@ -326,10 +385,103 @@ describe('Console sign-in evidence', () => {
     expect(screen.getAllByTestId('turn')).toHaveLength(1);
     await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sign in to PingFederate' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
-    fireEvent.click(screen.getByTestId('toggle-run-record'));
-    expect(screen.getAllByTestId('run-observability')).toHaveLength(1);
+    fireEvent.click(await screen.findByTestId('toggle-run-record'));
+    await vi.waitFor(() => expect(localStorage.getItem('cal.ev.record:idjag-runner')).toBe('on'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Run file' }));
+    await vi.waitFor(() => expect(screen.getAllByTestId('run-observability')).toHaveLength(1));
     expect(screen.getByTestId('agent-column')).toBeTruthy();
     expect(screen.getAllByTestId('turn')).toHaveLength(1);
+  });
+
+  it('a terminal sign-in error releases the command and closing its dialog preserves the failed run', async () => {
+    const failed = { error: 'act1_refresh_failed', message: 'The refresh grant did not return an ID token; start a new Act 1 sign-in', failed: true, runId: 'run-refresh-failed', hops: [{ n: 1, kind: 'sign-in', from: 'bff', to: 'idp', verdict: 'error', title: 'Refresh refused', response: { status: 400, body: { error: 'invalid_grant' } } }], record: { runId: 'run-refresh-failed', rows: [{ id: 'refresh-row', step: 'act1', layer: 'person', product: 'pingfederate', outcome: 'refused', origin: 'response', message: 'PingFederate replied HTTP 400 invalid_grant' }] } };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(success({ flowStarted: true, flowId: 'flow-refresh-failed', status: 'USERNAME_PASSWORD_REQUIRED' }))
+      .mockResolvedValueOnce(failure(failed));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab />);
+    fireEvent.click(screen.getByTestId('console-prompt-act1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'test-only-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    expect(await screen.findByTestId('signin-error')).toHaveTextContent('start a new Act 1 sign-in');
+    // Publish the error before finishing the pending state update. The retry
+    // must wait for that terminal state, not click during the pending response.
+    expect(await screen.findByRole('button', { name: 'Continue to credentials' })).toBeTruthy();
+    expect(screen.getByTestId('turns')).toHaveTextContent('FAILED');
+    expect(screen.getByTestId('turns')).toHaveTextContent('did not complete');
+    expect(screen.getByTestId('turns')).not.toHaveTextContent('Sign in with pi.flow completed.');
+    expect(screen.getByRole('textbox', { name: 'Message the agent' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand step 1' }));
+    expect(screen.getByTestId('console-trace-1')).toHaveTextContent('Refresh refused');
+    // The settled failed attempt may be restarted without cancelling first: a new
+    // settings submission must start Act 1, never reuse its failed flowId.
+    await vi.waitFor(() => expect(screen.getByTestId('piflow-open')).toHaveTextContent('Start the flow, then enter'));
+    fetchMock
+      .mockResolvedValueOnce(success({ flowStarted: true, flowId: 'flow-retry', status: 'USERNAME_PASSWORD_REQUIRED' }))
+      .mockResolvedValueOnce(success({ runId: 'run-retry', tokens: { idToken: token, accessToken: token, refreshToken: token }, hops: [], record: { runId: 'run-retry', rows: [] }, trace: [] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to credentials' }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('flowId');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('password');
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'test-retry-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('turns')).toHaveTextContent('Sign-in completed');
+    expect(screen.getAllByTestId('turn')).toHaveLength(2);
+    expect(screen.getAllByTestId('turn')[0]).toHaveTextContent('1 step hidden');
+    expect(screen.getAllByTestId('turn')[1]).toHaveTextContent('Sign-in completed');
+    expect(document.body).not.toHaveTextContent('test-retry-password');
+    // The independent cancellation case above verifies that closing a pending
+    // action does not publish stale sign-in evidence.
+  });
+
+  it('a cancelled fresh sign-in retains the earlier terminal failure and its Run file', async () => {
+    const failed = { error: 'act1_refresh_failed', message: 'The refresh grant did not return an ID token; start a new Act 1 sign-in', failed: true, runId: 'run-refresh-failed', hops: [{ n: 1, kind: 'sign-in', from: 'bff', to: 'idp', verdict: 'error', title: 'Refresh refused', response: { status: 400, body: { error: 'invalid_grant' } } }], record: { runId: 'run-refresh-failed', rows: [{ id: 'refresh-row', step: 'act1', layer: 'person', product: 'pingfederate', outcome: 'refused', origin: 'response', message: 'PingFederate replied HTTP 400 invalid_grant' }] } };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(success({ flowStarted: true, flowId: 'flow-refresh-failed', status: 'USERNAME_PASSWORD_REQUIRED' }))
+      .mockResolvedValueOnce(failure(failed))
+      .mockResolvedValueOnce(success({ flowStarted: true, flowId: 'flow-retry', status: 'USERNAME_PASSWORD_REQUIRED' }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab />);
+    fireEvent.click(screen.getByTestId('console-prompt-act1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to credentials' }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'test-only-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit credentials' }));
+    expect(await screen.findByTestId('signin-error')).toHaveTextContent('start a new Act 1 sign-in');
+    expect(await screen.findByRole('button', { name: 'Continue to credentials' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to credentials' }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('flowId');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('password');
+    expect(await screen.findByLabelText('Password')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await vi.waitFor(() => expect(screen.getByTestId('console-prompt-act1')).not.toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+    expect(screen.getAllByTestId('turn')).toHaveLength(2);
+    expect(screen.getAllByTestId('turn')[0]).toHaveTextContent('did not complete');
+    expect(screen.getAllByTestId('turn')[1]).toHaveTextContent('dialog closed before completion');
+    expect(await screen.findByRole('button', { name: /Step 1 · Refresh refused/ })).toBeTruthy();
+    const toggle = await screen.findByTestId('toggle-run-record');
+    if (toggle.getAttribute('aria-pressed') === 'false') fireEvent.click(toggle);
+    fireEvent.click(await screen.findByRole('button', { name: 'Run file' }));
+    expect(await screen.findByTestId('run-observability')).toHaveTextContent('PingFederate replied HTTP 400 invalid_grant');
+    expect(screen.getByTestId('run-observability')).toHaveTextContent('1 refused');
+  });
+
+  it('an HTTP failure without a failed flag never becomes a successful summary on its second publication', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(failure({ message: 'PF refused the exchange', runId: 'run-unflagged-refusal', hops: [{ n: 1, kind: 'id-jag-issued', from: 'bff', to: 'idp', verdict: 'deny', title: 'PF refused', response: { status: 400, body: { error: 'invalid_grant' } } }], record: { runId: 'run-unflagged-refusal', rows: [] } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<FlowTab />);
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Act 4 · Expected refusals' } });
+    fireEvent.click(screen.getByTestId('console-prompt-invalid_grant'));
+    await screen.findByRole('alert');
+    expect(screen.getByTestId('turn')).toHaveTextContent('PF refused the exchange');
+    expect(screen.getByTestId('turn')).toHaveTextContent('FAILED');
+    expect(screen.getByTestId('turn')).not.toHaveTextContent('completed. Only the recorded PF replies');
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+    expect(screen.getByTestId('verdict-banner')).toHaveTextContent('FAILED');
   });
 
   it('a failed request retains redacted response evidence and does not convert it to success', async () => {
@@ -340,7 +492,7 @@ describe('Console sign-in evidence', () => {
     fireEvent.click(screen.getByTestId('console-prompt-invalid_grant'));
     await screen.findByRole('alert');
     expect(screen.getByTestId('composer-input')).toHaveValue('Resource AS: forged assertion');
-    expect(screen.getByTestId('console-refusal')).toBeTruthy();
+    expect(await screen.findByTestId('console-refusal')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
     expect(screen.getByTestId('verdict-banner')).toHaveTextContent('FAILED');
   });

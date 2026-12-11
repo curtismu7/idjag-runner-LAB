@@ -17,12 +17,13 @@ export const IDLE_TTL_MS = 8 * 60 * 60 * 1000;
 
 export function emptyState({ now = Date.now } = {}) {
   // tokens hold the session's issued values; secrets hold per-client secrets write-only.
-  return { tokens: {}, idJag: null, tracesByStep: {}, secrets: {}, act1RunHandle: null, act1SubmittingFlowId: null, evidence: createRunEvidence({ now }) };
+  return { tokens: {}, idJag: null, tracesByStep: {}, secrets: {}, piFlow: null, act1StartTrace: null, act1RunHandle: null, act1SubmittingFlowId: null, act1SubmittingEpoch: undefined, evidence: createRunEvidence({ now }) };
 }
 
 export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = false } = {}) {
   const live = new Map();
   const epochs = new Map();
+  const modes = new Map();
   const keyOf = (id, workspace) => `${id}|${workspace}`;
   const sessionsOf = (id) => [...live.values()].filter((s) => s.id === id);
   const epoch = (workspace) => epochs.get(workspace) || 0;
@@ -61,21 +62,23 @@ export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = fa
     if (!workspace) return res.status(400).json({ error: 'bad_workspace', message: 'The workspace id is lowercase letters, digits and hyphens (1 to 32 characters)' });
     let id = readId(req.headers.cookie);
     let session = id ? live.get(keyOf(id, workspace)) : null;
+    const mode = modes.get(workspace) || 'real';
     if (session && now() - session.lastSeen > IDLE_TTL_MS) { live.delete(session.key); session = null; }
     if (!session) {
       if (req.method === 'GET' || req.method === 'HEAD') {
-        req.session = { id: null, workspace, lastSeen: now(), ...emptyState({ now }) };
+        req.session = { id: null, workspace, lastSeen: now(), mode, ...emptyState({ now }) };
         req.session.evidence = null; // an unstored read-only session has no run history or run-creation authority
         return next();
       }
       if (!id || sessionsOf(id).length === 0) { id = newId(); setCookie(res, id); }
-      session = { id, workspace, key: keyOf(id, workspace), lastSeen: now(), ...emptyState({ now }) };
+      session = { id, workspace, key: keyOf(id, workspace), lastSeen: now(), mode, ...emptyState({ now }) };
     }
     session.lastSeen = now();
     live.delete(session.key);
     live.set(session.key, session);
     evict();
     req.session = session;
+    req.session.mode = mode;
     req.sessionCapture = { session, id: session.id, workspace, epoch: epoch(workspace) };
     return next();
   }
@@ -102,7 +105,11 @@ export function createSessions({ now = Date.now, max = MAX_SESSIONS, secure = fa
     return { sessionsReset: targets.length };
   }
 
-  const clear = () => live.clear();
+  const clear = () => { live.clear(); epochs.clear(); modes.clear(); };
+  const setMode = (workspace, mode) => {
+    modes.set(workspace, mode);
+    resetWorkspace(workspace);
+  };
 
-  return { middleware, destroy, reset, resetWorkspace, inWorkspace, isCurrent, clear, size: () => live.size };
+  return { middleware, destroy, reset, resetWorkspace, inWorkspace, isCurrent, clear, setMode, mode: (workspace) => modes.get(workspace) || 'real', epochFor: epoch, size: () => live.size };
 }

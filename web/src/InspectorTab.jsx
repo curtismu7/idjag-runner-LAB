@@ -26,7 +26,7 @@ function KeyCard({ k }) {
   );
 }
 
-export default function InspectorTab({ runtimeUrl, onRuntimeChanged }) {
+export default function InspectorTab({ mode = 'real', runtimeUrl, onRuntimeChanged }) {
   const [urlDraft, setUrlDraft] = useState(runtimeUrl || '');
   const [keys, setKeys] = useState([]);
   const [trace, setTrace] = useState([]);
@@ -88,6 +88,7 @@ export default function InspectorTab({ runtimeUrl, onRuntimeChanged }) {
 
       <section className="card card--neutral">
         <h3>What this tab is for</h3>
+        {mode === 'mock' && <p className="card-sub"><strong>MOCK:</strong> the discovery, keys and token claims below are simulated in process. The unsigned JWT-shaped examples teach decoding only; no signature is produced or verified.</p>}
         <p className="card-sub">
           Every token your PingFederate issues is signed with a private key. The <strong>JWKS
           (JSON Web Key Set)</strong> is that key's <em>public half</em>, published by PF at{' '}
@@ -108,11 +109,12 @@ export default function InspectorTab({ runtimeUrl, onRuntimeChanged }) {
       <div className="form-grid">
         <label htmlFor="f-runtime">
           Runtime URL
-          <input id="f-runtime" className="mono" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} />
+          <input id="f-runtime" className="mono" value={urlDraft} disabled={mode === 'mock'} aria-describedby={mode === 'mock' ? 'mock-runtime-note' : undefined} onChange={(e) => setUrlDraft(e.target.value)} />
         </label>
       </div>
       <div className="actions">
-        <button className="primary" disabled={busy} onClick={saveSettings}>Save runtime URL</button>
+        <button className="primary" disabled={busy || mode === 'mock'} onClick={saveSettings}>Save runtime URL</button>
+        {mode === 'mock' && <span id="mock-runtime-note" className="card-sub">Real-only setting; switch to Real to edit.</span>}
         {saved ? <Chip kind="ok">saved</Chip> : null}
       </div>
       <ErrorBox error={error} />

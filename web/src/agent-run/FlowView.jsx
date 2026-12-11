@@ -22,19 +22,30 @@ export const useContainerFit = (fitView) => {
   useLayoutEffect(() => {
     const node = root.current;
     if (!node) return undefined;
-    let width, height;
-    // maxZoom 1 (criterion 26): a refit after a resize, a fold or full screen never blows a box up past its own size either.
-    const fit = () => { if (node.clientWidth && node.clientHeight) fitNow.current({ padding: 0.15, duration: 0, maxZoom: 1 }); };
+    let width, height, frame = null;
+    // The first contentRect is already measured. Later notifications wait for React's commit;
+    // in particular, do not let a container grow's synchronous observer discard that new height.
+    const fit = (nextWidth, nextHeight) => {
+      if (width === undefined || height === undefined) {
+        if (nextWidth && nextHeight) fitNow.current({ padding: 0.15, duration: 0, maxZoom: 1 });
+        return;
+      }
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        // The observer captured a valid box before this frame; a hide must not discard it.
+        if (width && height) fitNow.current({ padding: 0.15, duration: 0, maxZoom: 1 });
+      });
+    };
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(([entry]) => {
       const nextWidth = entry.contentRect.width, nextHeight = entry.contentRect.height;
-      // An actor-only supplied graph has no route effect to trigger its first fit.
-      // Fit the first measured canvas too, then retain the change-only behavior.
-      if (width === undefined || width !== nextWidth || height !== nextHeight) fit();
+      // Fit the first measured canvas too; a late notification coalesces into the latest paint.
+      if (width === undefined || width !== nextWidth || height !== nextHeight) fit(nextWidth, nextHeight);
       width = nextWidth; height = nextHeight;
     });
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
   }, []);
   return root;
 };
